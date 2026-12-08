@@ -186,6 +186,9 @@ function applyEvent(evt: SSEEvent, apply: (fn: (m: Message) => Message) => void)
         return { ...m, steps };
       });
       break;
+    case 'answer_token':
+      apply((m) => ({ ...m, content: `${m.content}${d.text ?? ''}` }));
+      break;
     case 'tool_call': {
       const calls: ToolCall[] = (d.calls ?? []).map((c: ToolCall) => ({
         id: c.id,
@@ -223,7 +226,9 @@ function applyEvent(evt: SSEEvent, apply: (fn: (m: Message) => Message) => void)
       });
       break;
     case 'final':
-      apply((m) => ({ ...m, content: (d.answer as string) ?? '' }));
+      // Keep the streamed text if we already have it; otherwise fall back to
+      // the full answer (e.g. the model didn't stream any tokens).
+      apply((m) => ({ ...m, content: m.content || ((d.answer as string) ?? '') }));
       break;
     case 'end':
       apply((m) => ({

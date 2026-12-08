@@ -73,10 +73,11 @@ async def test_single_step_finishes(build_test_graph):
                 rationale="one step",
                 steps=[Step(id=1, description="compute the answer", expected_output="number")],
             ),
-            "ReplanDecision": ReplanDecision(action="finish", final_answer="42", reason="done"),
+            "ReplanDecision": ReplanDecision(action="finish", reason="done"),
         }
     )
-    executor = FakeLLM(chat=[AIMessage(content="42")])
+    # first reply feeds the execute step; the second feeds the streaming finalize.
+    executor = FakeLLM(chat=[AIMessage(content="42"), AIMessage(content="42")])
     graph, deps = build_test_graph(planner, executor)
 
     values = await _run(graph)
@@ -101,11 +102,14 @@ async def test_replan_continue_adds_a_step(build_test_graph):
                     action="continue",
                     updated_steps=[Step(id=2, description="second step")],
                 ),
-                ReplanDecision(action="finish", final_answer="done", reason="complete"),
+                ReplanDecision(action="finish", reason="complete"),
             ],
         }
     )
-    executor = FakeLLM(chat=[AIMessage(content="a"), AIMessage(content="b")])
+    # two execute replies, then the finalize reply.
+    executor = FakeLLM(
+        chat=[AIMessage(content="a"), AIMessage(content="b"), AIMessage(content="done")]
+    )
     graph, deps = build_test_graph(planner, executor)
 
     values = await _run(graph)
@@ -158,12 +162,10 @@ async def test_step_skill_activation_binds_tools(build_test_graph):
                     )
                 ],
             ),
-            "ReplanDecision": ReplanDecision(
-                action="finish", final_answer="profiled", reason="done"
-            ),
+            "ReplanDecision": ReplanDecision(action="finish", reason="done"),
         }
     )
-    executor = FakeLLM(chat=[AIMessage(content="profiled")])
+    executor = FakeLLM(chat=[AIMessage(content="profiled"), AIMessage(content="profiled")])
     graph, deps = build_test_graph(planner, executor)
 
     await _run(graph, task="profile the CSV")

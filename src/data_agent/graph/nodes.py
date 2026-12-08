@@ -256,12 +256,10 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             decision = ReplanDecision(action="finish", reason="replanner call failed")
 
         done = False
-        final_answer: str | None = None
         new_plan = plan_obj
 
         if decision.action == "finish":
             done = True
-            final_answer = decision.final_answer
         elif decision.updated_steps:
             done_steps = plan_obj.steps[:idx]
             new_steps = _sanitize_steps(
@@ -280,30 +278,33 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             "plan": new_plan,
             "iteration": iteration,
             "done": done,
-            "final_answer": final_answer,
         }
 
     # --------------------------------------------------------------------- finalize
     async def finalize(state: AgentState) -> dict[str, Any]:
-        final = state.get("final_answer")
-        if not final:
-            try:
-                response = await deps.llm_executor.ainvoke(
-                    [
-                        SystemMessage(content=prompts.FINALIZE_SYSTEM),
-                        HumanMessage(
-                            content=prompts.finalize_prompt(
-                                state.get("task", ""), state.get("step_results") or []
-                            )
-                        ),
-                    ]
-                )
-                final = _as_text(getattr(response, "content", response))
-            except Exception as exc:  # noqa: BLE001
-                final = f"I could not complete the task: {exc}"
+        # The final answer is always composed here (never by the replanner) so the
+        # stream layer can forward the LLM tokens to the user's answer bubble.
+        try:
+            response = await deps.llm_executor.ainvoke(
+                [
+                    SystemMessage(content=prompts.FINALIZE_SYSTEM),
+                    HumanMessage(
+                        content=prompts.finalize_prompt(
+                            state.get("task", ""), state.get("step_results") or []
+                        )
+                    ),
+                ]
+            )
+            final = _as_text(getattr(response, "content", response))
+            # Reuse the streamed message object: rebuilding it would make the
+            # ``messages`` stream re-emit the whole answer and duplicate tokens.
+            message = response
+        except Exception as exc:  # noqa: BLE001
+            final = f"I could not complete the task: {exc}"
+            message = AIMessage(content=final)
         final = (final or "").strip() or "(no answer produced)"
         emit_event({"event": "final", "answer": final})
-        return {"final_answer": final, "done": True, "messages": [AIMessage(content=final)]}
+        return {"final_answer": final, "done": True, "messages": [message]}
 
     return {
         "select_skills": select_skills,

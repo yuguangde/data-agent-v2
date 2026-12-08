@@ -52,9 +52,6 @@ class ReplanDecision(BaseModel):
         default_factory=list,
         description="If continuing, optional replacement for the remaining steps.",
     )
-    final_answer: str | None = Field(
-        default=None, description="When finished, the answer to present to the user."
-    )
     reason: str = Field(default="", description="Why this decision was made.")
 
 

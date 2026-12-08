@@ -57,7 +57,9 @@ async def stream_events(graph, input_state: dict, config: dict) -> AsyncIterator
     """Yield SSE event dicts for one agent run.
 
     Structured events come from ``custom`` stream writes emitted inside nodes;
-    assistant tokens come from the ``messages`` stream (execute node only).
+    assistant tokens come from the ``messages`` stream: ``execute`` reasoning is
+    tagged ``token`` (process panel) and ``finalize`` output is tagged
+    ``answer_token`` (the streamed final answer).
     """
     yield _sse("run_started", {"thread_id": config.get("configurable", {}).get("thread_id")})
     try:
@@ -68,15 +70,21 @@ async def stream_events(graph, input_state: dict, config: dict) -> AsyncIterator
         ):
             if mode == "messages":
                 message_chunk, metadata = chunk
-                if metadata.get("langgraph_node") != "execute":
-                    continue
-                if getattr(message_chunk, "tool_call_chunks", None):
-                    continue
-                if getattr(message_chunk, "tool_calls", None):
-                    continue
-                text = _chunk_text(getattr(message_chunk, "content", ""))
-                if text:
-                    yield _sse("token", {"text": text})
+                node = metadata.get("langgraph_node")
+                if node == "execute":
+                    # Per-step reasoning → shown in the process panel.
+                    if getattr(message_chunk, "tool_call_chunks", None):
+                        continue
+                    if getattr(message_chunk, "tool_calls", None):
+                        continue
+                    text = _chunk_text(getattr(message_chunk, "content", ""))
+                    if text:
+                        yield _sse("token", {"text": text})
+                elif node == "finalize":
+                    # The final answer → streamed into the assistant message.
+                    text = _chunk_text(getattr(message_chunk, "content", ""))
+                    if text:
+                        yield _sse("answer_token", {"text": text})
             elif mode == "custom":
                 if isinstance(chunk, dict) and "event" in chunk:
                     event = chunk["event"]
