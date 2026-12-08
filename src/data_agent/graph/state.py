@@ -1,0 +1,39 @@
+"""The graph state.
+
+Reducer notes:
+
+* ``messages`` and ``step_messages`` use :func:`add_messages` so the LLM/stream
+  layers can append (and the ``ToolNode`` can write tool results into the
+  per-step buffer via ``messages_key="step_messages"``).
+* ``step_results`` uses ``operator.add`` so each executed step accumulates.
+* Everything else is single-writer "last value wins".
+"""
+
+from __future__ import annotations
+
+import operator
+from typing import Annotated, TypedDict
+
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+
+from .schemas import Plan, StepResult
+
+
+class AgentState(TypedDict, total=False):
+    # user-facing conversation (final answer is appended here)
+    messages: Annotated[list[AnyMessage], add_messages]
+
+    task: str
+    active_skills: list[str]
+    plan: Plan
+    current_step: int
+    step_results: Annotated[list[StepResult], operator.add]
+
+    # per-step ReAct buffer (reset between steps via RemoveMessage)
+    step_messages: Annotated[list[AnyMessage], add_messages]
+    tool_call_count: int
+
+    iteration: int
+    done: bool
+    final_answer: str | None

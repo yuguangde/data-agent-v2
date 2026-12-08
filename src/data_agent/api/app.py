@@ -1,0 +1,135 @@
+"""FastAPI app factory. Builds LLMs / DB / skills / graph once at startup."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import AsyncExitStack, asynccontextmanager
+
+from fastapi import FastAPI
+
+from ..config import get_settings
+from ..deps import build_deps, make_checkpoint_serde
+from ..graph.builder import build_graph
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    deps = build_deps(settings)
+
+    # Platform skill store (metadata in MySQL, original files in MinIO). Treat
+    # it as best-effort: the agent still works if these services are down.
+    skill_store = None
+    try:
+        from ..platform import MinioStorage, SkillStore, ensure_schema
+
+        ensure_schema(settings)
+        storage = MinioStorage(settings)
+        storage.ensure_bucket()
+        skill_store = SkillStore(settings, storage)
+        logger.info(
+            "skill store ready: db=%s bucket=%s",
+            settings.mysql_database,
+            settings.minio_bucket,
+        )
+    except Exception as exc:  # noqa: BLE001 - keep the agent usable
+        logger.warning("skill store unavailable at startup: %s", exc)
+
+    exit_stack = AsyncExitStack()
+    if settings.use_sqlite_checkpointer:
+        import aiosqlite
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+        path = settings.resolve(settings.checkpointer_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = await aiosqlite.connect(str(path))
+        exit_stack.push_async_callback(conn.close)
+        checkpointer = AsyncSqliteSaver(conn, serde=make_checkpoint_serde())
+        await checkpointer.setup()
+    else:
+        from langgraph.checkpoint.memory import MemorySaver
+
+        checkpointer = MemorySaver(serde=make_checkpoint_serde())
+
+    graph = build_graph(deps, checkpointer=checkpointer)
+
+    app.state.settings = settings
+    app.state.deps = deps
+    app.state.graph = graph
+    app.state.skill_store = skill_store
+    logger.info(
+        "data-agent ready: model=%s skills=%s tables_schema_chars=%d",
+        settings.openai_model,
+        deps.registry.names(),
+        len(deps.schema),
+    )
+
+    try:
+        yield
+    finally:
+        await exit_stack.aclose()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(title="Data Agent", version="0.1.0", lifespan=lifespan)
+
+    from fastapi.middleware.cors import CORSMiddleware
+
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    from .routes_agent import router as agent_router
+    from .routes_skill_store import router as skill_store_router
+    from .routes_skills import router as skills_router
+
+    app.include_router(agent_router)
+    # Register the store router first so /skills/managed is not swallowed by
+    # the /skills/{name} detail route.
+    app.include_router(skill_store_router)
+    app.include_router(skills_router)
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    _mount_frontend(app, settings)
+
+    return app
+
+
+def _mount_frontend(app: FastAPI, settings) -> None:
+    """Serve the built Vite frontend (single-origin deployment) when present."""
+    dist = settings.resolve(settings.frontend_dist)
+    if not dist.is_dir():
+        return
+
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    assets = dist / "assets"
+    if assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+
+    index = dist / "index.html"
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa(full_path: str):
+        candidate = dist / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        if index.is_file():
+            return FileResponse(index)
+        return {"detail": "frontend not built; run `npm run build` in frontend/"}
+
+
+app = create_app()

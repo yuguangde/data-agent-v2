@@ -1,0 +1,67 @@
+"""Structured-output schemas used by the planner / replanner child LLM calls.
+
+Kept small and flat for reliability under OpenAI ``json_schema`` mode.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class Step(BaseModel):
+    """One ordered unit of work in a plan."""
+
+    id: int = Field(description="1-based ordinal of the step.")
+    description: str = Field(description="What the executor should do for this step.")
+    needs_skills: list[str] = Field(
+        default_factory=list,
+        description="Skill names (from the catalog) to activate for this step.",
+    )
+    expected_output: str = Field(default="", description="What a successful result looks like.")
+
+
+class Plan(BaseModel):
+    """An ordered plan of 1-12 steps."""
+
+    rationale: str = Field(default="", description="Brief reasoning for the chosen plan.")
+    steps: list[Step] = Field(
+        default_factory=list,
+        description="Ordered steps (1 to 12).",
+    )
+
+
+class StepResult(BaseModel):
+    """The condensed outcome of executing one step."""
+
+    step_id: int
+    description: str
+    output: str
+    ok: bool = True
+    tools_used: list[str] = Field(default_factory=list)
+
+
+class ReplanDecision(BaseModel):
+    """The replanner's verdict after each executed step."""
+
+    action: Literal["continue", "finish"] = Field(
+        description="'continue' to run more steps, 'finish' when the task is answered."
+    )
+    updated_steps: list[Step] = Field(
+        default_factory=list,
+        description="If continuing, optional replacement for the remaining steps.",
+    )
+    final_answer: str | None = Field(
+        default=None, description="When finished, the answer to present to the user."
+    )
+    reason: str = Field(default="", description="Why this decision was made.")
+
+
+class SkillSelection(BaseModel):
+    """Which skills (if any) the request needs."""
+
+    skills: list[str] = Field(
+        default_factory=list, description="Names of skills to activate for this request."
+    )
+    reason: str = Field(default="", description="Why these skills were chosen.")

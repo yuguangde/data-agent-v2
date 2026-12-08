@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets / local env (keep the example)
+.env
+.env.*
+!.env.example
+
+# Runtime data (keep the data/sample.db test fixture)
+data/checkpoints.sqlite*
+data/uploads/
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# OS
+.DS_Store
