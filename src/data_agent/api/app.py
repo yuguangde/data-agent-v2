@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from ..config import get_settings
 from ..deps import build_deps, make_checkpoint_serde
 from ..graph.builder import build_graph
+from ..observability import AgentTracing
 
 logger = logging.getLogger(__name__)
 
@@ -54,21 +55,25 @@ async def lifespan(app: FastAPI):
         checkpointer = MemorySaver(serde=make_checkpoint_serde())
 
     graph = build_graph(deps, checkpointer=checkpointer)
+    tracing = AgentTracing.from_settings(settings)
 
     app.state.settings = settings
     app.state.deps = deps
     app.state.graph = graph
     app.state.skill_store = skill_store
+    app.state.tracing = tracing
     logger.info(
-        "data-agent ready: model=%s skills=%s tables_schema_chars=%d",
+        "data-agent ready: model=%s skills=%s tables_schema_chars=%d tracing=%s",
         settings.openai_model,
         deps.registry.names(),
         len(deps.schema),
+        tracing.enabled,
     )
 
     try:
         yield
     finally:
+        tracing.shutdown()
         await exit_stack.aclose()
 
 

@@ -59,6 +59,15 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 1440
 
+    # Observability — Langfuse tracing of agent runs (optional).
+    # Leave LANGFUSE_ENABLED=false to skip tracing entirely.
+    langfuse_enabled: bool = False
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    # Langfuse Cloud: https://cloud.langfuse.com (EU) or https://us.cloud.langfuse.com.
+    # Self-hosted: your own host, e.g. http://localhost:3000.
+    langfuse_host: str = "https://cloud.langfuse.com"
+
     # Guardrails
     max_iterations: int = 6
     max_tool_calls_per_step: int = 8

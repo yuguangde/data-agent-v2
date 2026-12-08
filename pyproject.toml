@@ -35,6 +35,8 @@ dependencies = [
     # <44 keeps a prebuilt Intel-macOS wheel available (newer need a Rust toolchain).
     "cryptography>=42,<44",
     "minio>=7.2",
+    # Observability — Langfuse tracing (optional at runtime; see LANGFUSE_ENABLED).
+    "langfuse>=5.0,<6",
 ]
 
 [project.optional-dependencies]

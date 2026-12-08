@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from langchain_core.messages import HumanMessage
 from sse_starlette.sse import EventSourceResponse
 
+from ..platform.db import User
 from ..security import get_current_user
 from ..streaming import state_summary, stream_events
 from .models import RunRequest, RunResponse, ThreadResponse
@@ -29,19 +30,32 @@ def _initial_state(request: RunRequest) -> dict:
     }
 
 
-def _config(request: Request, thread_id: str) -> dict:
+def _config(request: Request, thread_id: str, user: User | None = None) -> dict:
     settings = request.app.state.settings
-    return {
+    config: dict = {
         "configurable": {"thread_id": thread_id},
         "recursion_limit": settings.recursion_limit,
     }
+    tracing = getattr(request.app.state, "tracing", None)
+    if tracing is not None and tracing.enabled:
+        config.update(
+            tracing.config_for(
+                thread_id=thread_id,
+                user_id=getattr(user, "username", None),
+            )
+        )
+    return config
 
 
 @router.post("/run", response_model=RunResponse)
-async def run(req: RunRequest, request: Request) -> RunResponse:
+async def run(
+    req: RunRequest, request: Request, user: User = Depends(get_current_user)
+) -> RunResponse:
     graph = request.app.state.graph
     thread_id = _thread_id(req)
-    values = await graph.ainvoke(_initial_state(req), config=_config(request, thread_id))
+    values = await graph.ainvoke(
+        _initial_state(req), config=_config(request, thread_id, user)
+    )
     summary = state_summary(values)
     return RunResponse(
         thread_id=thread_id,
@@ -54,10 +68,12 @@ async def run(req: RunRequest, request: Request) -> RunResponse:
 
 
 @router.post("/stream")
-async def stream(req: RunRequest, request: Request):
+async def stream(
+    req: RunRequest, request: Request, user: User = Depends(get_current_user)
+):
     graph = request.app.state.graph
     thread_id = _thread_id(req)
-    config = _config(request, thread_id)
+    config = _config(request, thread_id, user)
     generator = stream_events(graph, _initial_state(req), config)
     return EventSourceResponse(generator)
 
