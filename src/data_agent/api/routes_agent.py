@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from langchain_core.messages import HumanMessage
 from sse_starlette.sse import EventSourceResponse
 
+from ..security import get_current_user
 from ..streaming import state_summary, stream_events
 from .models import RunRequest, RunResponse, ThreadResponse
 
-router = APIRouter(prefix="/agent", tags=["agent"])
+router = APIRouter(
+    prefix="/agent", tags=["agent"], dependencies=[Depends(get_current_user)]
+)
 
 
 def _thread_id(request: RunRequest) -> str:

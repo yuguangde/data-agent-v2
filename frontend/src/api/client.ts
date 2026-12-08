@@ -1,3 +1,4 @@
+import { authHeaders, notifyUnauthorized } from './authToken';
 import type { SSEEvent } from './types';
 
 export interface AgentRequest {
@@ -43,11 +44,15 @@ export async function* streamAgent(
 ): AsyncGenerator<SSEEvent> {
   const res = await fetch('/agent/stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(request),
     signal,
   });
 
+  if (res.status === 401) {
+    notifyUnauthorized();
+    throw new Error('登录已过期，请重新登录');
+  }
   if (!res.ok) {
     throw new Error(`请求失败：HTTP ${res.status}`);
   }

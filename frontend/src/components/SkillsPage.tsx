@@ -19,7 +19,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import {
   deleteSkill,
-  downloadSkillUrl,
+  downloadSkill,
   listManagedSkills,
   setSkillEnabled,
   type ManagedSkill,
@@ -59,6 +59,22 @@ export default function SkillsPage() {
       message.error((err as Error).message);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const download = async (skill: ManagedSkill) => {
+    try {
+      const blob = await downloadSkill(skill.id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = skill.file_name || 'skill.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      message.error((err as Error).message);
     }
   };
 
@@ -125,8 +141,7 @@ export default function SkillsPage() {
           <Button
             type="text"
             icon={<DownloadOutlined />}
-            href={downloadSkillUrl(record.id)}
-            download
+            onClick={() => void download(record)}
           />
           <Popconfirm
             title="删除该技能？"

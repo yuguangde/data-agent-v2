@@ -55,6 +55,27 @@ class Skill(Base):
     )
 
 
+class User(Base):
+    """An authenticated platform user (password login only)."""
+
+    __tablename__ = "data_agent_user"
+    __table_args__ = {
+        "mysql_engine": "InnoDB",
+        "mysql_charset": "utf8mb4",
+        "mysql_collate": "utf8mb4_general_ci",
+    }
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    username: Mapped[str] = mapped_column(String(150), nullable=False, unique=True)
+    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("1")
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+
+
 def _url(settings: Settings, *, database: str | None) -> URL:
     return URL.create(
         drivername="mysql+pymysql",
@@ -218,14 +239,42 @@ def delete_skill_row(settings: Settings, skill_id: int) -> Skill | None:
     return skill
 
 
+# ---------- users ----------
+
+
+def create_user(
+    settings: Settings, *, user_id: int, username: str, hashed_password: str
+) -> User:
+    user = User(id=user_id, username=username, hashed_password=hashed_password)
+    with session_for(settings) as session:
+        session.add(user)
+        session.flush()
+        session.refresh(user)
+    return user
+
+
+def get_user_by_id(settings: Settings, user_id: int) -> User | None:
+    with session_for(settings) as session:
+        return session.get(User, user_id)
+
+
+def get_user_by_username(settings: Settings, username: str) -> User | None:
+    with session_for(settings) as session:
+        return session.execute(select(User).where(User.username == username)).scalars().first()
+
+
 __all__ = [
     "Base",
     "Skill",
+    "User",
+    "create_user",
     "delete_skill_row",
     "ensure_schema",
     "find_skill_by_name",
     "get_engine",
     "get_skill_row",
+    "get_user_by_id",
+    "get_user_by_username",
     "insert_skill_row",
     "list_skill_rows",
     "session_for",

@@ -89,9 +89,11 @@ def create_app() -> FastAPI:
         )
 
     from .routes_agent import router as agent_router
+    from .routes_auth import router as auth_router
     from .routes_skill_store import router as skill_store_router
     from .routes_skills import router as skills_router
 
+    app.include_router(auth_router)
     app.include_router(agent_router)
     # Register the store router first so /skills/managed is not swallowed by
     # the /skills/{name} detail route.

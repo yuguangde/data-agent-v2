@@ -10,6 +10,7 @@ export default defineConfig({
     proxy: {
       '/agent': { target: 'http://localhost:8000', changeOrigin: true },
       '/skills': { target: 'http://localhost:8000', changeOrigin: true },
+      '/auth': { target: 'http://localhost:8000', changeOrigin: true },
       '/health': { target: 'http://localhost:8000', changeOrigin: true },
     },
   },

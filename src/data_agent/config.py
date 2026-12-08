@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     minio_secure: bool = False
     minio_bucket: str = "data-agent"
 
+    # Auth — OAuth2 password flow + JWT (HS256).
+    # IMPORTANT: override JWT_SECRET in production with a long random value.
+    jwt_secret: str = "dev-insecure-secret-change-me-please-0123456789abcdef"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 1440
+
     # Guardrails
     max_iterations: int = 6
     max_tool_calls_per_step: int = 8

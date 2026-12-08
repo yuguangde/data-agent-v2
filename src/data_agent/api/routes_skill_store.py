@@ -8,14 +8,17 @@ is not captured by ``/skills/{name}``.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from starlette.responses import Response
 
 from ..platform import ManagedSkill, SkillStore, SkillStoreError
+from ..security import get_current_user
 
-router = APIRouter(prefix="/skills", tags=["skill-store"])
+router = APIRouter(
+    prefix="/skills", tags=["skill-store"], dependencies=[Depends(get_current_user)]
+)
 
 _MAX_UPLOAD_BYTES = 30 * 1024 * 1024  # 30 MiB
 

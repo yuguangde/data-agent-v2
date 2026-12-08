@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from ..security import get_current_user
 from .models import ActivateRequest, ActivateResponse, SkillDetail, SkillInfo
 
-router = APIRouter(prefix="/skills", tags=["skills"])
+router = APIRouter(
+    prefix="/skills", tags=["skills"], dependencies=[Depends(get_current_user)]
+)
 
 
 def _registry(request: Request):

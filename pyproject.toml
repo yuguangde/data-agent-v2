@@ -28,6 +28,10 @@ dependencies = [
     # Skill store: metadata in MySQL, original files in MinIO (S3).
     "sqlalchemy>=2.0,<3",
     "pymysql>=1.1",
+    # Auth: OAuth2 password flow + JWT.
+    "pyjwt>=2.8,<3",
+    # <4.1 keeps a prebuilt x86_64-macOS wheel (newer need a Rust toolchain).
+    "bcrypt>=4.0,<4.1",
     # <44 keeps a prebuilt Intel-macOS wheel available (newer need a Rust toolchain).
     "cryptography>=42,<44",
     "minio>=7.2",
