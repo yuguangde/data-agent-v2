@@ -65,6 +65,50 @@ def _run(graph, task="summarize data"):
     )
 
 
+async def test_simple_task_answers_without_plan(build_test_graph):
+    planner = FakeLLM(
+        structured={
+            "SkillSelection": SkillSelection(skills=[], complexity="simple", reason="trivial"),
+        }
+    )
+    # A single direct reply is the answer; finalize must NOT call the model again.
+    executor = FakeLLM(chat=[AIMessage(content="Paris")])
+    graph, deps = build_test_graph(planner, executor)
+
+    values = await _run(graph, task="What is the capital of France?")
+
+    assert values["final_answer"] == "Paris"
+    assert values["done"] is True
+    assert values.get("plan") is None
+    assert not values.get("step_results")
+    assert values["mode"] == "simple"
+
+
+async def test_simple_task_can_call_tools(build_test_graph):
+    planner = FakeLLM(
+        structured={
+            "SkillSelection": SkillSelection(skills=[], complexity="simple", reason="one lookup"),
+        }
+    )
+    executor = FakeLLM(
+        chat=[
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "list_tables", "args": {}, "id": "call_1"}],
+            ),
+            AIMessage(content="There are orders and products."),
+        ]
+    )
+    graph, deps = build_test_graph(planner, executor)
+
+    values = await _run(graph, task="which tables exist?")
+
+    assert values["final_answer"] == "There are orders and products."
+    assert values["done"] is True
+    assert values.get("plan") is None
+    assert not values.get("step_results")
+
+
 async def test_single_step_finishes(build_test_graph):
     planner = FakeLLM(
         structured={

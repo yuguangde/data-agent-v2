@@ -1,10 +1,39 @@
 import { authHeaders, notifyUnauthorized } from './authToken';
-import type { SSEEvent } from './types';
+import type { ConversationSummary, SSEEvent, ThreadDetail } from './types';
 
 export interface AgentRequest {
   query: string;
   thread_id: string;
   activate_skills?: string[];
+}
+
+async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, { ...init, headers: { ...authHeaders(), ...init?.headers } });
+  if (res.status === 401) {
+    notifyUnauthorized();
+    throw new Error('登录已过期，请重新登录');
+  }
+  if (!res.ok) {
+    throw new Error(`请求失败：HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+/** List the current user's conversations (most-recently-updated first). */
+export function listConversations(): Promise<ConversationSummary[]> {
+  return getJson<ConversationSummary[]>('/agent/conversations');
+}
+
+/** Fetch a thread's transcript + execution summary by id. */
+export function getThread(threadId: string): Promise<ThreadDetail> {
+  return getJson<ThreadDetail>(`/agent/threads/${encodeURIComponent(threadId)}`);
+}
+
+/** Delete a conversation (and its checkpoint state) on the server. */
+export function deleteConversation(threadId: string): Promise<{ deleted: boolean }> {
+  return getJson<{ deleted: boolean }>(`/agent/conversations/${encodeURIComponent(threadId)}`, {
+    method: 'DELETE',
+  });
 }
 
 interface RawEvent {

@@ -1,9 +1,38 @@
-import { DeleteOutlined, MessageOutlined, PlusOutlined } from '@ant-design/icons';
-import { Button, Layout, Tooltip } from 'antd';
+import {
+  CopyOutlined,
+  DeleteOutlined,
+  MessageOutlined,
+  PlusOutlined,
+} from '@ant-design/icons';
+import { Button, Layout, Tooltip, message } from 'antd';
+import { useEffect } from 'react';
+import type { MouseEvent } from 'react';
 
 import { useChatStore } from '../store/useChatStore';
 
 const { Sider } = Layout;
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Fallback for non-secure contexts where the Clipboard API is unavailable.
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
 
 export default function Sidebar() {
   const conversations = useChatStore((s) => s.conversations);
@@ -11,6 +40,18 @@ export default function Sidebar() {
   const newChat = useChatStore((s) => s.newChat);
   const selectChat = useChatStore((s) => s.selectChat);
   const deleteChat = useChatStore((s) => s.deleteChat);
+  const loadConversations = useChatStore((s) => s.loadConversations);
+
+  useEffect(() => {
+    void loadConversations().catch(() => {});
+  }, [loadConversations]);
+
+  const copyId = async (e: MouseEvent, id: string) => {
+    e.stopPropagation();
+    const ok = await copyText(id);
+    if (ok) message.success('已复制会话 ID');
+    else message.error('复制失败');
+  };
 
   return (
     <Sider width={272} theme="light" className="sidebar">
@@ -43,18 +84,24 @@ export default function Sidebar() {
               <div
                 key={c.threadId}
                 className={`sidebar-item${active ? ' is-active' : ''}`}
-                onClick={() => selectChat(c.threadId)}
+                onClick={() => void selectChat(c.threadId)}
               >
                 <span className="sidebar-item-icon">
                   <MessageOutlined />
                 </span>
                 <span className="sidebar-item-title">{c.title || '新对话'}</span>
+                <Tooltip title="复制会话 ID">
+                  <CopyOutlined
+                    className="sidebar-copy"
+                    onClick={(e) => void copyId(e, c.threadId)}
+                  />
+                </Tooltip>
                 <Tooltip title="删除">
                   <DeleteOutlined
                     className="sidebar-delete"
                     onClick={(e) => {
                       e.stopPropagation();
-                      deleteChat(c.threadId);
+                      void deleteChat(c.threadId);
                     }}
                   />
                 </Tooltip>

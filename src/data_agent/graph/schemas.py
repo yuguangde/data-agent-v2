@@ -56,9 +56,14 @@ class ReplanDecision(BaseModel):
 
 
 class SkillSelection(BaseModel):
-    """Which skills (if any) the request needs."""
+    """Which skills the request needs, and how much routing it needs."""
 
     skills: list[str] = Field(
         default_factory=list, description="Names of skills to activate for this request."
     )
-    reason: str = Field(default="", description="Why these skills were chosen.")
+    complexity: Literal["simple", "complex"] = Field(
+        default="complex",
+        description="'simple' when the request can be answered directly (optionally with a "
+        "few tool calls, no multi-step reasoning); 'complex' when it needs a multi-step plan.",
+    )
+    reason: str = Field(default="", description="Why these skills / complexity were chosen.")

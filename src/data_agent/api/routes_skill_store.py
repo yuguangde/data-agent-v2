@@ -69,6 +69,28 @@ async def upload_skill(
         raise _unavailable(exc) from exc
 
 
+@router.post("/sync")
+async def sync_skills(request: Request) -> dict:
+    """Pull enabled skills from the store now and rebuild the agent if changed."""
+    if getattr(request.app.state, "sync_service", None) is None:
+        raise HTTPException(
+            status_code=503,
+            detail="skill store unavailable: MySQL/MinIO not reachable",
+        )
+    from ..skill_runtime import sync_and_apply
+
+    try:
+        result = await sync_and_apply(request.app)
+    except Exception as exc:  # noqa: BLE001
+        raise _unavailable(exc) from exc
+    return {
+        "managed": result.managed,
+        "changed": result.changed,
+        "skills": sorted(result.catalog),
+        "catalog": result.catalog,
+    }
+
+
 @router.get("/managed", response_model=list[ManagedSkill])
 async def list_managed_skills(
     request: Request,

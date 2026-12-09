@@ -169,8 +169,8 @@ Environment variables (see `.env.example`): `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
 `UPLOADS_DIR`, `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`,
 `MYSQL_DATABASE`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`,
 `MINIO_SECURE`, `MINIO_BUCKET`, `MAX_ITERATIONS`, `MAX_TOOL_CALLS_PER_STEP`,
-`USE_SQLITE_CHECKPOINTER`, `CHECKPOINTER_PATH`, `CORS_ORIGINS`
-(comma-separated), `FRONTEND_DIST`.
+`CHECKPOINT_BACKEND` (`mysql` by default; `memory` keeps threads in-process),
+`CORS_ORIGINS` (comma-separated), `FRONTEND_DIST`.
 
 **LLM backend.** By default the agent targets **DeepSeek** via its
 OpenAI-compatible API: set `OPENAI_BASE_URL=https://api.deepseek.com`,

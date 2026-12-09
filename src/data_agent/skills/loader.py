@@ -31,6 +31,23 @@ def _parse_manifest(skill_dir: Path) -> SkillManifest:
     return manifest
 
 
+def load_manifest(
+    skill_dir: Path, *, name: str | None = None, description: str | None = None
+) -> SkillManifest:
+    """Parse a skill folder, optionally overriding ``name``/``description``.
+
+    Managed skills treat the database row as the source of truth for those two
+    fields, while the body/tools/resources still come from the on-disk folder.
+    """
+    manifest = _parse_manifest(skill_dir)
+    updates: dict[str, object] = {}
+    if name is not None:
+        updates["name"] = name
+    if description is not None:
+        updates["description"] = description
+    return manifest.model_copy(update=updates) if updates else manifest
+
+
 def discover_skills(skills_dir: Path) -> dict[str, SkillManifest]:
     """Scan ``skills_dir`` for ``*/SKILL.md`` and return a name->manifest map.
 

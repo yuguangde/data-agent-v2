@@ -7,6 +7,26 @@ from langchain_core.messages import AIMessage
 from .state import AgentState
 
 
+def route_after_select(state: AgentState) -> str:
+    """Return ``"direct"`` for simple requests, else ``"plan"`` for multi-step ones."""
+    return "direct" if state.get("mode") == "simple" else "plan"
+
+
+def route_after_direct(state: AgentState, *, max_tool_calls: int) -> str:
+    """Keep the ReAct loop going while the direct answer still wants tools."""
+    messages = state.get("step_messages") or []
+    last = messages[-1] if messages else None
+    has_calls = isinstance(last, AIMessage) and bool(last.tool_calls)
+    if has_calls and state.get("tool_call_count", 0) < max_tool_calls:
+        return "tools"
+    return "finalize"
+
+
+def route_after_tools(state: AgentState) -> str:
+    """Return to whichever ReAct loop invoked the shared tool node."""
+    return "direct" if state.get("mode") == "simple" else "execute"
+
+
 def route_after_execute(state: AgentState, *, max_tool_calls: int) -> str:
     """Return ``"tools"`` to keep the ReAct loop going, else ``"record"``.
 

@@ -31,4 +31,4 @@ web-build:
 	cd frontend && npm run build
 
 clean:
-	rm -rf data/sample.db data/checkpoints.sqlite data/uploads/*.csv
+	rm -rf data/sample.db data/uploads/*.csv

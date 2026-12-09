@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # Skills
     skills_dir: str = "skills"
     skill_context_max_chars: int = 6000
+    # Periodically pull enabled skills from the skill store (MinIO) into skills_dir.
+    skill_sync_enabled: bool = True
+    skill_sync_interval_seconds: int = 300
 
     # Skill store — metadata in MySQL, original files in MinIO.
     mysql_host: str = "127.0.0.1"
@@ -74,9 +77,9 @@ class Settings(BaseSettings):
     recursion_limit: int = 150
     run_sql_max_limit: int = 200
 
-    # Persistence
-    use_sqlite_checkpointer: bool = True
-    checkpointer_path: str = "data/checkpoints.sqlite"
+    # Persistence — conversation checkpoints live in MySQL (the instance above).
+    # Set CHECKPOINT_BACKEND=memory to keep threads in-process instead.
+    checkpoint_backend: str = "mysql"
 
     # Web frontend
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"

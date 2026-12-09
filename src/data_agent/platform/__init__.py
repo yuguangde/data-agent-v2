@@ -17,6 +17,7 @@ from .db import (
     set_skill_enabled,
 )
 from .models import ManagedSkill, SkillUpload
+from .skill_sync import SkillSyncError, SkillSyncService, SyncResult
 from .skills_store import SkillStore, SkillStoreError
 from .storage import MinioStorage
 
@@ -27,7 +28,10 @@ __all__ = [
     "Skill",
     "SkillStore",
     "SkillStoreError",
+    "SkillSyncError",
+    "SkillSyncService",
     "SkillUpload",
+    "SyncResult",
     "User",
     "create_user",
     "delete_skill_row",

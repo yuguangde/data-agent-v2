@@ -29,6 +29,8 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   status: 'streaming' | 'done' | 'error';
+  /** Plan/step execution lifecycle, independent of answer streaming. */
+  planStatus?: 'running' | 'completed';
   plan?: PlanStep[];
   skills?: string[];
   steps?: StepState[];
@@ -41,6 +43,33 @@ export interface Conversation {
   title: string;
   messages: Message[];
   updatedAt: number;
+}
+
+// ---- Server conversation API payloads (snake_case, as returned by FastAPI) ----
+
+export interface ConversationSummary {
+  thread_id: string;
+  title: string;
+  updated_at: string | null;
+}
+
+export interface ThreadMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface ThreadDetail {
+  thread_id: string;
+  title: string | null;
+  messages: ThreadMessage[];
+  task: string | null;
+  answer: string | null;
+  plan: unknown;
+  steps: unknown[];
+  active_skills: string[];
+  iterations: number;
+  done: boolean;
+  next: string[];
 }
 
 // One parsed Server-Sent Event from the backend. `data` is the JSON payload.

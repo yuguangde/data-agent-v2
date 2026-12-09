@@ -26,6 +26,8 @@ class AgentState(TypedDict, total=False):
 
     task: str
     active_skills: list[str]
+    # "simple" answers directly (optionally with tools); "complex" plans first.
+    mode: str
     plan: Plan
     current_step: int
     step_results: Annotated[list[StepResult], operator.add]

@@ -39,6 +39,25 @@ def dump(value: Any) -> Any:
     return value
 
 
+def conversation_messages(values: dict[str, Any]) -> list[dict[str, str]]:
+    """Reconstruct the user/assistant transcript from checkpoint state.
+
+    Only the top-level ``messages`` channel is used (final answers), so the
+    per-step reasoning buffer never leaks into the rendered conversation.
+    """
+    out: list[dict[str, str]] = []
+    for message in values.get("messages") or []:
+        kind = getattr(message, "type", None)
+        if kind == "human":
+            role = "user"
+        elif kind == "ai":
+            role = "assistant"
+        else:
+            continue
+        out.append({"role": role, "content": _chunk_text(getattr(message, "content", ""))})
+    return out
+
+
 def state_summary(values: dict[str, Any]) -> dict[str, Any]:
     plan = values.get("plan")
     steps = values.get("step_results") or []
@@ -58,8 +77,8 @@ async def stream_events(graph, input_state: dict, config: dict) -> AsyncIterator
 
     Structured events come from ``custom`` stream writes emitted inside nodes;
     assistant tokens come from the ``messages`` stream: ``execute`` reasoning is
-    tagged ``token`` (process panel) and ``finalize`` output is tagged
-    ``answer_token`` (the streamed final answer).
+    tagged ``token`` (process panel), while ``direct`` and ``finalize`` output are
+    tagged ``answer_token`` (the streamed final answer).
     """
     yield _sse("run_started", {"thread_id": config.get("configurable", {}).get("thread_id")})
     try:
@@ -80,6 +99,13 @@ async def stream_events(graph, input_state: dict, config: dict) -> AsyncIterator
                     text = _chunk_text(getattr(message_chunk, "content", ""))
                     if text:
                         yield _sse("token", {"text": text})
+                elif node == "direct":
+                    # A simple request's own reply → streamed into the answer.
+                    if getattr(message_chunk, "tool_call_chunks", None):
+                        continue
+                    text = _chunk_text(getattr(message_chunk, "content", ""))
+                    if text:
+                        yield _sse("answer_token", {"text": text})
                 elif node == "finalize":
                     # The final answer → streamed into the assistant message.
                     text = _chunk_text(getattr(message_chunk, "content", ""))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -26,8 +27,15 @@ class RunResponse(BaseModel):
     iterations: int = 0
 
 
+class ThreadMessage(BaseModel):
+    role: str
+    content: str
+
+
 class ThreadResponse(BaseModel):
     thread_id: str
+    title: str | None = None
+    messages: list[ThreadMessage] = Field(default_factory=list)
     task: str | None = None
     answer: str | None = None
     plan: Any | None = None
@@ -36,6 +44,12 @@ class ThreadResponse(BaseModel):
     iterations: int = 0
     done: bool = False
     next: list[str] = Field(default_factory=list)
+
+
+class ConversationSummary(BaseModel):
+    thread_id: str
+    title: str = ""
+    updated_at: datetime | None = None
 
 
 class SkillInfo(BaseModel):

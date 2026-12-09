@@ -12,21 +12,67 @@ Progressive disclosure works in two parts:
 
 from __future__ import annotations
 
+import logging
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 from langchain_core.tools import BaseTool
 
-from .loader import discover_skills, load_bundled_tools
+from .loader import discover_skills, load_bundled_tools, load_manifest
 from .models import SkillManifest
+
+logger = logging.getLogger(__name__)
 
 
 class SkillRegistry:
-    def __init__(self, skills_dir: Path) -> None:
+    def __init__(
+        self, skills_dir: Path, catalog: Mapping[str, str] | None = None
+    ) -> None:
+        """Registry over the skills in ``skills_dir``.
+
+        ``catalog`` switches the source of truth to persisted metadata (the DB):
+        when given, only the skills named in it are available and their
+        name/description come from the mapping (body/tools still load from disk).
+        ``None`` keeps the legacy behaviour of discovering every skill on disk.
+        An empty mapping means "no skills available".
+        """
         self.skills_dir = Path(skills_dir)
-        self._manifests = discover_skills(self.skills_dir)
+        self._catalog: dict[str, str] | None = (
+            None if catalog is None else dict(catalog)
+        )
+        self._manifests = self._discover()
         self._tool_cache: dict[str, list[BaseTool]] = {}
         self._lock = threading.Lock()
+
+    def _discover(self) -> dict[str, SkillManifest]:
+        if self._catalog is None:
+            return discover_skills(self.skills_dir)
+        manifests: dict[str, SkillManifest] = {}
+        for name, description in self._catalog.items():
+            skill_dir = self.skills_dir / name
+            if not (skill_dir / "SKILL.md").is_file():
+                logger.warning("enabled skill %r missing on disk at %s", name, skill_dir)
+                continue
+            try:
+                manifests[name] = load_manifest(
+                    skill_dir, name=name, description=description
+                )
+            except Exception as exc:  # noqa: BLE001 - skip a broken skill, keep others
+                logger.warning("failed to load skill %r: %s", name, exc)
+        return manifests
+
+    def reload(self) -> None:
+        """Re-scan the skills directory (e.g. after a sync changed files)."""
+        manifests = self._discover()
+        with self._lock:
+            self._manifests = manifests
+            self._tool_cache.clear()
+
+    def set_catalog(self, catalog: Mapping[str, str] | None) -> None:
+        """Switch the source of truth (persisted metadata) and reload."""
+        self._catalog = None if catalog is None else dict(catalog)
+        self.reload()
 
     # ------------------------------------------------------------------ catalog
     def catalog(self) -> list[dict[str, str]]:

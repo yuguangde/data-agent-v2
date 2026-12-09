@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 
+from ..checkpoint import build_checkpointer
 from ..config import get_settings
-from ..deps import build_deps, make_checkpoint_serde
+from ..deps import build_deps
 from ..graph.builder import build_graph
 from ..observability import AgentTracing
 
@@ -18,41 +21,38 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    deps = build_deps(settings)
 
     # Platform skill store (metadata in MySQL, original files in MinIO). Treat
     # it as best-effort: the agent still works if these services are down.
     skill_store = None
+    sync_service = None
+    skill_catalog: dict[str, str] | None = None
     try:
-        from ..platform import MinioStorage, SkillStore, ensure_schema
+        from ..platform import MinioStorage, SkillStore, SkillSyncService, ensure_schema
 
         ensure_schema(settings)
         storage = MinioStorage(settings)
         storage.ensure_bucket()
         skill_store = SkillStore(settings, storage)
+        sync_service = SkillSyncService(settings, storage)
+        # Materialise enabled skills before building the graph so their tools
+        # are part of the shared ToolNode from the start.
+        result = await asyncio.to_thread(sync_service.sync)
+        skill_catalog = result.catalog if result.managed else None
         logger.info(
-            "skill store ready: db=%s bucket=%s",
+            "skill store ready: db=%s bucket=%s managed=%s skills=%s",
             settings.mysql_database,
             settings.minio_bucket,
+            result.managed,
+            sorted(skill_catalog) if skill_catalog is not None else "(disk discovery)",
         )
     except Exception as exc:  # noqa: BLE001 - keep the agent usable
         logger.warning("skill store unavailable at startup: %s", exc)
 
+    deps = build_deps(settings, skill_catalog=skill_catalog)
+
     exit_stack = AsyncExitStack()
-    if settings.use_sqlite_checkpointer:
-        import aiosqlite
-        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-
-        path = settings.resolve(settings.checkpointer_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        conn = await aiosqlite.connect(str(path))
-        exit_stack.push_async_callback(conn.close)
-        checkpointer = AsyncSqliteSaver(conn, serde=make_checkpoint_serde())
-        await checkpointer.setup()
-    else:
-        from langgraph.checkpoint.memory import MemorySaver
-
-        checkpointer = MemorySaver(serde=make_checkpoint_serde())
+    checkpointer = await build_checkpointer(settings, exit_stack)
 
     graph = build_graph(deps, checkpointer=checkpointer)
     tracing = AgentTracing.from_settings(settings)
@@ -60,7 +60,10 @@ async def lifespan(app: FastAPI):
     app.state.settings = settings
     app.state.deps = deps
     app.state.graph = graph
+    app.state.checkpointer = checkpointer
     app.state.skill_store = skill_store
+    app.state.sync_service = sync_service
+    app.state.skill_catalog = skill_catalog
     app.state.tracing = tracing
     logger.info(
         "data-agent ready: model=%s skills=%s tables_schema_chars=%d tracing=%s",
@@ -70,9 +73,19 @@ async def lifespan(app: FastAPI):
         tracing.enabled,
     )
 
+    # Periodically re-pull skills from the store (APScheduler); rebuild on change.
+    scheduler: Any = None
+    if sync_service is not None and settings.skill_sync_enabled:
+        from ..skill_runtime import start_skill_scheduler
+
+        scheduler = start_skill_scheduler(app)
+        app.state.scheduler = scheduler
+
     try:
         yield
     finally:
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
         tracing.shutdown()
         await exit_stack.aclose()
 

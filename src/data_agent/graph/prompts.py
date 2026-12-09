@@ -9,9 +9,13 @@ def select_skills_prompt(task: str, catalog: list[dict[str, str]]) -> str:
     lines = [f"- {c['name']}: {c['description']}" for c in catalog]
     catalog_text = "\n".join(lines) if lines else "(no skills available)"
     return (
-        "You are selecting optional capability packs (skills) for a data-analysis "
-        "request. Pick only skills that are clearly useful; return an empty list "
-        "when none apply. Use the exact skill names from the catalog.\n\n"
+        "You are routing a data-analysis request. Do two things:\n"
+        "1. Select optional capability packs (skills) that are clearly useful; return "
+        "an empty list when none apply. Use the exact skill names from the catalog.\n"
+        "2. Judge the request's complexity. Use 'simple' when it can be answered "
+        "directly — optionally with one or a few tool calls — with no multi-step "
+        "reasoning. Use 'complex' when it needs several dependent steps or multi-part "
+        "analysis that benefits from an explicit plan.\n\n"
         f"Available skills:\n{catalog_text}\n\n"
         f"User request:\n{task}"
     )
@@ -28,6 +32,21 @@ def plan_prompt(task: str, skill_context: str, schema: str) -> str:
     if skill_context:
         parts.append("Active skill instructions:\n" + skill_context)
     parts.append(f"User request:\n{task}")
+    return "\n\n".join(parts)
+
+
+def direct_system_prompt(skill_context: str, schema: str, tool_names: list[str]) -> str:
+    tools = ", ".join(tool_names) if tool_names else "(none)"
+    parts = [
+        "You are a data-analysis assistant answering the user's request directly. "
+        "If you need data, call the available tools; otherwise just answer. Keep the "
+        "reasoning internal and reply with a clear, concrete final answer — do not "
+        "produce a plan or narrate step numbers.\n"
+        f"Available tools: {tools}.",
+        f"Database schema:\n{schema}",
+    ]
+    if skill_context:
+        parts.append("Skill instructions:\n" + skill_context)
     return "\n\n".join(parts)
 
 

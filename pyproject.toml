@@ -9,7 +9,8 @@ description = "Plan-execute data agent (LangGraph + LangChain + FastAPI + Skills
 requires-python = ">=3.11"
 dependencies = [
     "langgraph>=1.0,<2",
-    "langgraph-checkpoint-sqlite>=3.0,<4",
+    # Conversation checkpoints persist in MySQL (async saver via aiomysql).
+    "langgraph-checkpoint-mysql[aiomysql]>=3.0,<4",
     "langchain>=1.0,<2",
     "langchain-core>=1.0,<2",
     "langchain-openai>=1.0,<2",
@@ -27,7 +28,9 @@ dependencies = [
     "httpx>=0.27",
     # Skill store: metadata in MySQL, original files in MinIO (S3).
     "sqlalchemy>=2.0,<3",
-    "pymysql>=1.1",
+    # PyMySQL 1.2 removed converters.escape_bytes_prefixed (now a sentinel
+    # string) which aiomysql 0.3.x still imports; keep to the 1.1.x line.
+    "pymysql>=1.1.1,<1.2",
     # Auth: OAuth2 password flow + JWT.
     "pyjwt>=2.8,<3",
     # <4.1 keeps a prebuilt x86_64-macOS wheel (newer need a Rust toolchain).
@@ -35,6 +38,8 @@ dependencies = [
     # <44 keeps a prebuilt Intel-macOS wheel available (newer need a Rust toolchain).
     "cryptography>=42,<44",
     "minio>=7.2",
+    # Background scheduling for periodic skill sync.
+    "apscheduler>=3.10,<4",
     # Observability — Langfuse tracing (optional at runtime; see LANGFUSE_ENABLED).
     "langfuse>=5.0,<6",
 ]

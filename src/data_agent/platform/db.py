@@ -16,6 +16,7 @@ from datetime import datetime
 from functools import lru_cache
 
 from sqlalchemy import BigInteger, Boolean, DateTime, String, create_engine, func, select, text
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -73,6 +74,34 @@ class User(Base):
     )
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+
+
+class Conversation(Base):
+    """A chat thread owned by a user.
+
+    The ``thread_id`` is the same value used as the LangGraph checkpoint
+    ``thread_id``, so this table is the authoritative, per-user index of
+    conversations (title + ordering) while the checkpoint tables hold the state.
+    """
+
+    __tablename__ = "data_agent_conversation"
+    __table_args__ = {
+        "mysql_engine": "InnoDB",
+        "mysql_charset": "utf8mb4",
+        "mysql_collate": "utf8mb4_general_ci",
+    }
+
+    thread_id: Mapped[str] = mapped_column(String(150), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(
+        String(300), nullable=False, default="", server_default=""
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP"), onupdate=func.now()
     )
 
 
@@ -263,20 +292,75 @@ def get_user_by_username(settings: Settings, username: str) -> User | None:
         return session.execute(select(User).where(User.username == username)).scalars().first()
 
 
+# ---------- conversations ----------
+
+
+def touch_conversation(
+    settings: Settings, *, thread_id: str, user_id: int, title: str
+) -> Conversation:
+    """Insert a conversation row (title from the first message) or bump it.
+
+    An existing row keeps its original title/owner and only refreshes
+    ``updated_at`` so the user's list stays ordered by recency.
+    """
+    stmt = mysql_insert(Conversation).values(
+        thread_id=thread_id, user_id=user_id, title=title
+    )
+    stmt = stmt.on_duplicate_key_update(updated_at=func.now())
+    with session_for(settings) as session:
+        session.execute(stmt)
+        conversation = session.get(Conversation, thread_id)
+    return conversation
+
+
+def list_conversations(
+    settings: Settings, *, user_id: int, limit: int = 200
+) -> list[Conversation]:
+    stmt = (
+        select(Conversation)
+        .where(Conversation.user_id == user_id)
+        .order_by(Conversation.updated_at.desc())
+        .limit(limit)
+    )
+    with session_for(settings) as session:
+        return list(session.execute(stmt).scalars().all())
+
+
+def get_conversation(settings: Settings, thread_id: str) -> Conversation | None:
+    with session_for(settings) as session:
+        return session.get(Conversation, thread_id)
+
+
+def delete_conversation(settings: Settings, *, thread_id: str, user_id: int) -> bool:
+    """Delete a conversation owned by ``user_id``; returns whether it existed."""
+    with session_for(settings) as session:
+        conversation = session.get(Conversation, thread_id)
+        if conversation is None or conversation.user_id != user_id:
+            return False
+        session.delete(conversation)
+        session.flush()
+    return True
+
+
 __all__ = [
     "Base",
+    "Conversation",
     "Skill",
     "User",
     "create_user",
+    "delete_conversation",
     "delete_skill_row",
     "ensure_schema",
     "find_skill_by_name",
+    "get_conversation",
     "get_engine",
     "get_skill_row",
     "get_user_by_id",
     "get_user_by_username",
     "insert_skill_row",
+    "list_conversations",
     "list_skill_rows",
     "session_for",
     "set_skill_enabled",
+    "touch_conversation",
 ]

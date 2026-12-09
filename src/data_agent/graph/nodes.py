@@ -96,18 +96,34 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         forced = state.get("active_skills") or []
         catalog = registry.catalog()
         chosen: list[str] = []
-        if catalog:
-            try:
-                decision: SkillSelection = await _structured(
-                    deps.llm_planner, SkillSelection, prompts.select_skills_prompt(task, catalog)
-                )
-                chosen = decision.skills
-            except Exception:  # noqa: BLE001 - selection is best-effort
-                chosen = []
+        # Default to the safer path (plan) if routing fails.
+        mode = "complex"
+        try:
+            decision: SkillSelection = await _structured(
+                deps.llm_planner, SkillSelection, prompts.select_skills_prompt(task, catalog)
+            )
+            chosen = decision.skills
+            mode = decision.complexity
+        except Exception:  # noqa: BLE001 - selection is best-effort
+            chosen = []
         active = [s for s in dict.fromkeys([*forced, *chosen]) if registry.has(s)]
         if active:
             emit_event({"event": "skill_loaded", "skills": active})
-        return {"active_skills": active}
+        emit_event({"event": "triage", "mode": mode})
+        # Start every run with a clean per-step buffer regardless of how the
+        # previous turn on this thread ended.
+        buffer = state.get("step_messages") or []
+        removals = [RemoveMessage(id=m.id) for m in buffer if getattr(m, "id", None)]
+        result: dict[str, Any] = {
+            "active_skills": active,
+            "mode": mode,
+            "tool_call_count": 0,
+            "step_messages": removals,
+        }
+        if mode == "simple":
+            # No plan this turn — clear any plan left over from a previous turn.
+            result.update(plan=None, current_step=0, iteration=0, done=False)
+        return result
 
     # ------------------------------------------------------------------------ plan
     async def plan(state: AgentState) -> dict[str, Any]:
@@ -198,6 +214,47 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             "tool_call_count": state.get("tool_call_count", 0) + 1,
         }
 
+    # ----------------------------------------------------------------------- direct
+    async def direct(state: AgentState) -> dict[str, Any]:
+        """Answer a simple request directly, calling tools only if needed.
+
+        Same ReAct mechanics as ``execute`` but with no plan/step bookkeeping: the
+        model's final text *is* the answer (streamed as ``answer_token``).
+        """
+        task = state.get("task", "")
+        active = state.get("active_skills") or []
+        tools = _dedupe_tools([*deps.base_tools, *registry.tools_for(active)])
+        bound = deps.llm_executor.bind_tools(tools) if tools else deps.llm_executor
+
+        skill_ctx, _ = registry.render_active_skill_context(
+            active, settings.skill_context_max_chars
+        )
+        system = prompts.direct_system_prompt(skill_ctx, deps.schema, [t.name for t in tools])
+
+        buffer = state.get("step_messages") or []
+        messages = [SystemMessage(content=system), HumanMessage(content=task), *buffer]
+        ai: AIMessage = await bound.ainvoke(messages)
+
+        if getattr(ai, "tool_calls", None):
+            emit_event(
+                {
+                    "event": "tool_call",
+                    "step_id": 0,
+                    "calls": [
+                        {
+                            "id": tc.get("id"),
+                            "name": tc["name"],
+                            "args": tc.get("args", {}),
+                        }
+                        for tc in ai.tool_calls
+                    ],
+                }
+            )
+        return {
+            "step_messages": [ai],
+            "tool_call_count": state.get("tool_call_count", 0) + 1,
+        }
+
     # ----------------------------------------------------------------- record_step
     async def record_step(state: AgentState) -> dict[str, Any]:
         plan_obj: Plan = state["plan"]
@@ -268,6 +325,15 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
                 default_skills=state.get("active_skills") or [],
             )
             new_plan = Plan(rationale=plan_obj.rationale, steps=new_steps)
+            # Let the client refresh its plan list so per-step completion marks
+            # and the step count stay in sync with the extended plan.
+            emit_event(
+                {
+                    "event": "plan",
+                    "rationale": new_plan.rationale,
+                    "steps": [s.model_dump() for s in new_plan.steps],
+                }
+            )
 
         if idx >= len(new_plan.steps):
             done = True
@@ -282,6 +348,37 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
 
     # --------------------------------------------------------------------- finalize
     async def finalize(state: AgentState) -> dict[str, Any]:
+        # Simple tasks were answered inline by ``direct`` (tokens already streamed),
+        # so here we just promote that message to the conversation and clean up.
+        if state.get("mode") == "simple":
+            buffer = state.get("step_messages") or []
+            last_ai = next(
+                (m for m in reversed(buffer) if isinstance(m, AIMessage)), None
+            )
+            final = (_as_text(last_ai.content).strip() if last_ai is not None else "")
+            final = final or "(no answer produced)"
+            emit_event({"event": "final", "answer": final})
+            removals = [RemoveMessage(id=m.id) for m in buffer if getattr(m, "id", None)]
+            message = last_ai if last_ai is not None else AIMessage(content=final)
+            return {
+                "final_answer": final,
+                "done": True,
+                "messages": [message],
+                "step_messages": removals,
+                "tool_call_count": 0,
+            }
+
+        # Reaching finalize means no further steps will execute: signal that the
+        # plan's step execution is complete (before the answer streams).
+        plan_obj = state.get("plan")
+        emit_event(
+            {
+                "event": "plan_completed",
+                "steps": len(state.get("step_results") or []),
+                "planned": len(getattr(plan_obj, "steps", []) or []),
+                "iterations": state.get("iteration", 0),
+            }
+        )
         # The final answer is always composed here (never by the replanner) so the
         # stream layer can forward the LLM tokens to the user's answer bubble.
         try:
@@ -310,6 +407,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         "select_skills": select_skills,
         "plan": plan,
         "execute": execute,
+        "direct": direct,
         "record_step": record_step,
         "replan": replan,
         "finalize": finalize,

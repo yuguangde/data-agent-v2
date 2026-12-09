@@ -7,6 +7,7 @@ import {
   setToken,
   setUnauthorizedHandler,
 } from '../api/authToken';
+import { useChatStore } from './useChatStore';
 
 type AuthStatus = 'checking' | 'anonymous' | 'authenticated';
 
@@ -55,6 +56,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   logout: () => {
     clearToken();
+    useChatStore.getState().reset();
     set({ status: 'anonymous', user: null });
   },
 }));

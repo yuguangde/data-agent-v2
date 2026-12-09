@@ -98,12 +98,15 @@ def build_deps(
     llm_planner: Any | None = None,
     llm_executor: Any | None = None,
     skills_dir: Path | None = None,
+    skill_catalog: dict[str, str] | None = None,
 ) -> Deps:
     db_path = settings.resolve(settings.sqlite_path)
     uploads_dir = settings.resolve(settings.uploads_dir)
     uploads_dir.mkdir(parents=True, exist_ok=True)
 
-    registry = SkillRegistry(skills_dir or settings.resolve(settings.skills_dir))
+    registry = SkillRegistry(
+        skills_dir or settings.resolve(settings.skills_dir), catalog=skill_catalog
+    )
     frame_store: FrameStore = default_frame_store
 
     base_tools: list[BaseTool] = [
