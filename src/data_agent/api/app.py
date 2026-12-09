@@ -49,7 +49,13 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 - keep the agent usable
         logger.warning("skill store unavailable at startup: %s", exc)
 
-    deps = build_deps(settings, skill_catalog=skill_catalog)
+    # Discover the AntV chart MCP server's tools (lazy; loaded on demand). Best-
+    # effort: an empty list just means no chart tools are available.
+    from ..tools.mcp_tools import discover_chart_tools
+
+    chart_tools = await discover_chart_tools(settings)
+
+    deps = build_deps(settings, skill_catalog=skill_catalog, extra_lazy_tools=chart_tools)
 
     exit_stack = AsyncExitStack()
     checkpointer = await build_checkpointer(settings, exit_stack)
@@ -64,6 +70,7 @@ async def lifespan(app: FastAPI):
     app.state.skill_store = skill_store
     app.state.sync_service = sync_service
     app.state.skill_catalog = skill_catalog
+    app.state.chart_tools = chart_tools
     app.state.tracing = tracing
     logger.info(
         "data-agent ready: model=%s skills=%s tables_schema_chars=%d tracing=%s",

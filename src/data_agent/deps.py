@@ -14,7 +14,15 @@ from .config import Settings
 from .events import emit_event
 from .skills.registry import SkillRegistry
 from .tools.pandas_tools import FrameStore, build_pandas_tools, default_frame_store
+from .tools.skill_tools import build_use_skill_tool
 from .tools.sql_tools import build_sql_tools, schema_summary
+from .tools.tool_catalog import (
+    VISUALIZATION,
+    ToolCatalog,
+    ToolEntry,
+    build_load_tools_tool,
+    build_search_tools_tool,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +48,12 @@ class Deps:
     registry: SkillRegistry
     frame_store: FrameStore
     base_tools: list[BaseTool]
+    # Always-bound tools (base + the search_tools/load_tools meta-tools).
+    resident_tools: list[BaseTool]
     all_tools: list[BaseTool]
     tools_by_name: dict[str, BaseTool]
+    # Discoverable, on-demand tools (bound only after load_tools names them).
+    tool_catalog: ToolCatalog
     tool_node: ToolNode
     db_path: Path
     schema: str
@@ -99,6 +111,7 @@ def build_deps(
     llm_executor: Any | None = None,
     skills_dir: Path | None = None,
     skill_catalog: dict[str, str] | None = None,
+    extra_lazy_tools: list[BaseTool] | None = None,
 ) -> Deps:
     db_path = settings.resolve(settings.sqlite_path)
     uploads_dir = settings.resolve(settings.uploads_dir)
@@ -112,14 +125,47 @@ def build_deps(
     base_tools: list[BaseTool] = [
         *build_sql_tools(db_path, settings.run_sql_max_limit),
         *build_pandas_tools(uploads_dir, frame_store),
+        # Meta-tool letting the executor pick a skill per step (progressive disclosure).
+        build_use_skill_tool(registry, settings.skill_context_max_chars),
+    ]
+
+    # On-demand (lazy) tools: everything a skill bundles. Discoverable via
+    # search_tools, but only bound once load_tools names them.
+    lazy_entries: list[ToolEntry] = []
+    seen_lazy: set[str] = set()
+    for skill_name in registry.names():
+        for bundled in registry.tools_for([skill_name]):
+            if bundled.name in seen_lazy:
+                continue
+            seen_lazy.add(bundled.name)
+            lazy_entries.append(ToolEntry(bundled.name, bundled.description or "", skill_name))
+    # Externally-supplied lazy tools (e.g. the AntV chart MCP server) live in the
+    # same catalog under a dedicated family so search_tools can surface them. A
+    # tool may carry extra ``search_keywords`` in its metadata (e.g. Chinese
+    # synonyms) that are indexed but never shown to the model.
+    external_lazy = list(extra_lazy_tools or [])
+    for tool in external_lazy:
+        if tool.name in seen_lazy:
+            continue
+        seen_lazy.add(tool.name)
+        keywords = (getattr(tool, "metadata", None) or {}).get("search_keywords", "")
+        lazy_entries.append(
+            ToolEntry(tool.name, tool.description or "", VISUALIZATION, keywords=keywords)
+        )
+    tool_catalog = ToolCatalog(lazy_entries)
+
+    resident_tools: list[BaseTool] = [
+        *base_tools,
+        build_search_tools_tool(tool_catalog, settings.tool_search_k),
+        build_load_tools_tool(tool_catalog),
     ]
 
     planner = llm_planner or _make_chat_model(settings)
     executor = llm_executor or _make_chat_model(settings)
 
-    # Import every skill's bundled tools once so the ToolNode can execute any of
-    # them; progressive disclosure is enforced by what we *bind* per step.
-    all_tools = _dedupe_tools([*base_tools, *registry.all_tools()])
+    # Import every tool once so the ToolNode can execute any of them; what the
+    # model *sees* is controlled per step by what we bind (resident + loaded).
+    all_tools = _dedupe_tools([*resident_tools, *registry.all_tools(), *external_lazy])
     tools_by_name = {t.name: t for t in all_tools}
 
     tool_node = ToolNode(
@@ -136,8 +182,10 @@ def build_deps(
         registry=registry,
         frame_store=frame_store,
         base_tools=base_tools,
+        resident_tools=resident_tools,
         all_tools=all_tools,
         tools_by_name=tools_by_name,
+        tool_catalog=tool_catalog,
         tool_node=tool_node,
         db_path=db_path,
         schema=schema_summary(db_path),

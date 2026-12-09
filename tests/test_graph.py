@@ -3,8 +3,19 @@
 from __future__ import annotations
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
 
 from data_agent.graph.schemas import Plan, ReplanDecision, SkillSelection, Step
+
+
+@tool("generate_bar_chart", description="Generate a bar chart from categorical data.")
+def _fake_bar_chart(data: list[dict]) -> str:
+    """Render a bar chart and return its image URL."""
+    return "https://example.test/bar.png"
+
+
+# Real chart tools get per-type Chinese synonyms attached at discovery; mirror it.
+_fake_bar_chart.metadata = {"search_keywords": "柱状图 条形图 直方图 图表 趋势图 bar chart"}
 
 
 class FakeRunnable:
@@ -28,6 +39,7 @@ class FakeLLM:
         self.chat = list(chat or [])
         self.chat_idx = 0
         self.bound_tools = None
+        self.seen_messages: list = []
 
     def with_structured_output(self, schema, **kwargs):
         key = schema.__name__
@@ -51,6 +63,7 @@ class FakeLLM:
         return self
 
     async def ainvoke(self, messages):
+        self.seen_messages.append(messages)
         if self.chat_idx < len(self.chat):
             msg = self.chat[self.chat_idx]
             self.chat_idx += 1
@@ -112,7 +125,7 @@ async def test_simple_task_can_call_tools(build_test_graph):
 async def test_single_step_finishes(build_test_graph):
     planner = FakeLLM(
         structured={
-            "SkillSelection": SkillSelection(skills=["sql-analysis"], reason="sql needed"),
+            "SkillSelection": SkillSelection(reason="sql needed"),
             "Plan": Plan(
                 rationale="one step",
                 steps=[Step(id=1, description="compute the answer", expected_output="number")],
@@ -128,7 +141,8 @@ async def test_single_step_finishes(build_test_graph):
 
     assert values["final_answer"] == "42"
     assert values["done"] is True
-    assert "sql-analysis" in values["active_skills"]
+    # Skills are no longer chosen at triage; the executor picks per step.
+    assert values["active_skills"] == []
     assert len(values["step_results"]) == 1
     assert values["iteration"] == 1
 
@@ -217,3 +231,232 @@ async def test_step_skill_activation_binds_tools(build_test_graph):
     bound_names = {t.name for t in executor.bound_tools} if executor.bound_tools else set()
     assert "profile_frame" in bound_names
     assert "run_pandas" in bound_names
+
+
+async def test_step_use_skill_activates_tools(build_test_graph):
+    planner = FakeLLM(
+        structured={
+            "SkillSelection": SkillSelection(reason="none"),
+            "Plan": Plan(
+                rationale="profile",
+                steps=[Step(id=1, description="profile the frame", expected_output="profile")],
+            ),
+            "ReplanDecision": ReplanDecision(action="finish", reason="done"),
+        }
+    )
+    executor = FakeLLM(
+        chat=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "use_skill", "args": {"name": "pandas-profiling"}, "id": "call_1"}
+                ],
+            ),
+            AIMessage(content="profiled"),
+            AIMessage(content="profiled"),
+        ]
+    )
+    graph, deps = build_test_graph(planner, executor)
+
+    values = await _run(graph, task="profile the uploaded frame")
+
+    # After use_skill, the next execute turn re-binds that skill's bundled tools.
+    bound_names = {t.name for t in executor.bound_tools} if executor.bound_tools else set()
+    assert "profile_frame" in bound_names
+    assert "run_pandas" in bound_names
+    assert values["done"] is True
+    assert values["final_answer"] == "profiled"
+
+
+def test_tool_catalog_search_and_load(build_test_graph):
+    graph, deps = build_test_graph(FakeLLM(), FakeLLM())
+
+    found = deps.tools_by_name["search_tools"].invoke({"query": "profile a dataframe"})
+    assert "profile_frame" in found
+
+    loaded = deps.tools_by_name["load_tools"].invoke({"names": ["profile_frame", "no_such_tool"]})
+    assert "profile_frame" in loaded
+    assert "no_such_tool" in loaded  # unknown names are reported, not fatal
+
+
+async def test_load_tools_binds_on_next_turn(build_test_graph):
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="profiling")}
+    )
+    executor = FakeLLM(
+        chat=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_tools", "args": {"query": "profile dataframe"}, "id": "c1"}
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "load_tools", "args": {"names": ["profile_frame"]}, "id": "c2"}
+                ],
+            ),
+            AIMessage(content="profiled"),
+        ]
+    )
+    graph, deps = build_test_graph(planner, executor)
+
+    values = await _run(graph, task="profile my dataframe")
+
+    bound_names = {t.name for t in executor.bound_tools} if executor.bound_tools else set()
+    # The lazy tool was discovered via search_tools, loaded, and bound on the next turn.
+    assert "profile_frame" in bound_names
+    assert "search_tools" in bound_names
+    assert "load_tools" in bound_names
+    assert values["final_answer"] == "profiled"
+    assert values["mode"] == "simple"
+
+
+async def test_lazy_tools_not_bound_by_default(build_test_graph):
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="plain")}
+    )
+    executor = FakeLLM(chat=[AIMessage(content="ok")])
+    graph, deps = build_test_graph(planner, executor)
+
+    await _run(graph, task="say hi")
+
+    bound_names = {t.name for t in executor.bound_tools} if executor.bound_tools else set()
+    assert "search_tools" in bound_names
+    assert "load_tools" in bound_names
+    assert "profile_frame" not in bound_names
+
+
+def test_chart_tools_registered_as_lazy(build_test_graph):
+    graph, deps = build_test_graph(FakeLLM(), FakeLLM(), extra_lazy_tools=[_fake_bar_chart])
+
+    # Chart tools are lazy: searchable + executable, but never bound by default.
+    resident = {t.name for t in deps.resident_tools}
+    assert "generate_bar_chart" not in resident
+    assert "generate_bar_chart" in deps.tools_by_name
+    assert deps.tool_catalog.has("generate_bar_chart")
+    assert "visualization" in deps.tool_catalog.families()
+
+    found = deps.tools_by_name["search_tools"].invoke({"query": "bar chart"})
+    assert "generate_bar_chart" in found
+    # Chinese queries must also surface chart tools (CJK tokenisation + keywords).
+    found_cn = deps.tools_by_name["search_tools"].invoke({"query": "按日绘制趋势图"})
+    assert "generate_bar_chart" in found_cn
+    loaded = deps.tools_by_name["load_tools"].invoke({"names": ["generate_bar_chart"]})
+    assert "generate_bar_chart" in loaded
+
+
+async def test_direct_prompt_advertises_chart_tools(build_test_graph):
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="chart")}
+    )
+    executor = FakeLLM(chat=[AIMessage(content="ok")])
+    graph, deps = build_test_graph(planner, executor, extra_lazy_tools=[_fake_bar_chart])
+
+    await _run(graph, task="按日绘制成趋势图")
+
+    system = executor.seen_messages[0][0]
+    assert system.type == "system"
+    # The chart capability and the exact tool name reach the model up front.
+    assert "generate_bar_chart" in system.content
+    assert "load_tools" in system.content
+    assert "趋势图" in system.content
+
+
+async def test_load_chart_tool_binds_next_turn(build_test_graph):
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="chart")}
+    )
+    executor = FakeLLM(
+        chat=[
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "search_tools", "args": {"query": "bar chart"}, "id": "c1"}],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "load_tools",
+                        "args": {"names": ["generate_bar_chart"]},
+                        "id": "c2",
+                    }
+                ],
+            ),
+            AIMessage(content="Here is your chart: https://example.test/bar.png"),
+        ]
+    )
+    graph, deps = build_test_graph(planner, executor, extra_lazy_tools=[_fake_bar_chart])
+
+    values = await _run(graph, task="make a bar chart of revenue by region")
+
+    bound_names = {t.name for t in executor.bound_tools} if executor.bound_tools else set()
+    # The chart tool was discovered via search_tools, loaded, and bound next turn.
+    assert "generate_bar_chart" in bound_names
+    assert values["final_answer"].startswith("Here is your chart")
+    assert values["mode"] == "simple"
+
+
+async def test_discover_chart_tools_disabled():
+    from data_agent.config import Settings
+    from data_agent.tools.mcp_tools import discover_chart_tools
+
+    settings = Settings(_env_file=None, chart_mcp_enabled=False)
+    assert await discover_chart_tools(settings) == []
+
+
+async def test_clarification_asks_and_ends_turn(build_test_graph):
+    question = "Which time range should I use for revenue?"
+    planner = FakeLLM(
+        structured={
+            "SkillSelection": SkillSelection(
+                skills=["sql-analysis"],
+                complexity="complex",
+                needs_clarification=True,
+                clarifying_question=question,
+                reason="missing time range",
+            ),
+        }
+    )
+    # The executor must never run on a clarification turn.
+    executor = FakeLLM(chat=[AIMessage(content="should not be called")])
+    graph, deps = build_test_graph(planner, executor)
+
+    values = await _run(graph, task="what was revenue?")
+
+    assert values["mode"] == "clarify"
+    assert values["done"] is True
+    assert values["final_answer"] == question
+    assert values.get("plan") is None
+    assert not values.get("step_results")
+    assert executor.chat_idx == 0
+    # The question is persisted to the conversation so the next turn sees it.
+    assert values["messages"][-1].content == question
+    assert values["messages"][-1].type == "ai"
+
+
+async def test_skill_selection_prompt_includes_history(build_test_graph):
+    def selection(prompt: str) -> SkillSelection:
+        # Prior turns are handed to the triage LLM so it can infer, not re-ask.
+        assert "use the last 30 days" in prompt
+        return SkillSelection(skills=[], complexity="simple", reason="inferred from history")
+
+    planner = FakeLLM(structured={"SkillSelection": selection})
+    executor = FakeLLM(chat=[AIMessage(content="ok")])
+    graph, deps = build_test_graph(planner, executor)
+
+    values = await graph.ainvoke(
+        {
+            "task": "now show revenue",
+            "messages": [
+                HumanMessage(content="please use the last 30 days"),
+                AIMessage(content="understood"),
+                HumanMessage(content="now show revenue"),
+            ],
+        },
+        config={"configurable": {"thread_id": "t-history"}, "recursion_limit": 50},
+    )
+
+    assert values["final_answer"] == "ok"
+    assert values["mode"] == "simple"

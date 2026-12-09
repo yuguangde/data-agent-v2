@@ -15,6 +15,7 @@ from langchain_core.tools import BaseTool
 
 from ..deps import Deps
 from ..events import emit_event
+from ..tools.tool_catalog import VISUALIZATION
 from . import prompts
 from .schemas import Plan, ReplanDecision, SkillSelection, Step, StepResult
 from .state import AgentState
@@ -48,6 +49,13 @@ def _dedupe_tools(tools: list[BaseTool]) -> list[BaseTool]:
 def build_nodes(deps: Deps) -> dict[str, Any]:
     settings = deps.settings
     registry = deps.registry
+    # On-demand visualization tools (e.g. AntV chart MCP) advertised in the
+    # executor prompt so a chart request loads the right tool instead of
+    # falling back to a table. Names only — the tools stay lazy.
+    chart_tools_meta = [
+        {"name": e.name, "description": e.description}
+        for e in deps.tool_catalog.by_family(VISUALIZATION)
+    ]
 
     async def _structured(llm: Any, schema: type, prompt: str, retries: int = 2) -> Any:
         last_exc: Exception | None = None
@@ -90,30 +98,93 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             ]
         return cleaned
 
+    def _requested_skills(buffer: list) -> list[str]:
+        """Skills the executor asked for via ``use_skill`` calls in this step.
+
+        Derived from the per-step buffer so it resets automatically when
+        ``record_step`` clears the buffer between steps.
+        """
+        names: list[str] = []
+        for message in buffer:
+            if not isinstance(message, AIMessage):
+                continue
+            for call in getattr(message, "tool_calls", None) or []:
+                if call.get("name") == "use_skill":
+                    name = (call.get("args") or {}).get("name")
+                    if name and registry.has(name):
+                        names.append(name)
+        return list(dict.fromkeys(names))
+
+    def _requested_tools(buffer: list) -> list[str]:
+        """Tools the executor asked for via ``load_tools`` calls in this step.
+
+        Derived from the per-step buffer so it resets automatically when
+        ``record_step`` clears the buffer between steps.
+        """
+        names: list[str] = []
+        for message in buffer:
+            if not isinstance(message, AIMessage):
+                continue
+            for call in getattr(message, "tool_calls", None) or []:
+                if call.get("name") != "load_tools":
+                    continue
+                raw = (call.get("args") or {}).get("names") or []
+                if isinstance(raw, str):
+                    raw = [raw]
+                for name in raw:
+                    if isinstance(name, str) and name in deps.tools_by_name:
+                        names.append(name)
+        return list(dict.fromkeys(names))
+
     # ---------------------------------------------------------------- select_skills
     async def select_skills(state: AgentState) -> dict[str, Any]:
         task = state.get("task", "")
         forced = state.get("active_skills") or []
-        catalog = registry.catalog()
-        chosen: list[str] = []
         # Default to the safer path (plan) if routing fails.
         mode = "complex"
+        clarify_question = ""
         try:
             decision: SkillSelection = await _structured(
-                deps.llm_planner, SkillSelection, prompts.select_skills_prompt(task, catalog)
+                deps.llm_planner,
+                SkillSelection,
+                prompts.select_skills_prompt(
+                    task, prompts.summarize_history(state.get("messages") or [])
+                ),
             )
-            chosen = decision.skills
             mode = decision.complexity
-        except Exception:  # noqa: BLE001 - selection is best-effort
-            chosen = []
-        active = [s for s in dict.fromkeys([*forced, *chosen]) if registry.has(s)]
-        if active:
-            emit_event({"event": "skill_loaded", "skills": active})
-        emit_event({"event": "triage", "mode": mode})
+            if decision.needs_clarification:
+                clarify_question = (decision.clarifying_question or "").strip()
+        except Exception:  # noqa: BLE001 - triage is best-effort
+            pass
+        # Skills are no longer chosen here; the executor picks per step via use_skill.
+        active = [s for s in dict.fromkeys(forced) if registry.has(s)]
         # Start every run with a clean per-step buffer regardless of how the
         # previous turn on this thread ended.
         buffer = state.get("step_messages") or []
         removals = [RemoveMessage(id=m.id) for m in buffer if getattr(m, "id", None)]
+
+        if clarify_question:
+            # An essential detail could not be inferred: ask the user and end the
+            # turn (their reply re-enters on the same thread). The question is
+            # written to ``messages`` so the next turn's context includes it.
+            emit_event({"event": "triage", "mode": "clarify"})
+            emit_event({"event": "final", "answer": clarify_question})
+            return {
+                "active_skills": active,
+                "mode": "clarify",
+                "plan": None,
+                "current_step": 0,
+                "iteration": 0,
+                "done": True,
+                "final_answer": clarify_question,
+                "messages": [AIMessage(content=clarify_question)],
+                "tool_call_count": 0,
+                "step_messages": removals,
+            }
+
+        if active:
+            emit_event({"event": "skill_loaded", "skills": active})
+        emit_event({"event": "triage", "mode": mode})
         result: dict[str, Any] = {
             "active_skills": active,
             "mode": mode,
@@ -166,12 +237,21 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         if idx >= len(plan_obj.steps):
             return {}
         step = plan_obj.steps[idx]
+        buffer = state.get("step_messages") or []
+        chosen = _requested_skills(buffer)
+        requested = [deps.tools_by_name[name] for name in _requested_tools(buffer)]
         active = state.get("active_skills") or []
         step_skills = [s for s in step.needs_skills if registry.has(s)]
-        skill_names = list(dict.fromkeys([*active, *step_skills]))
+        skill_names = list(dict.fromkeys([*active, *step_skills, *chosen]))
 
         tools = _dedupe_tools(
-            [*deps.base_tools, *registry.tools_for(active), *registry.tools_for(step_skills)]
+            [
+                *deps.resident_tools,
+                *requested,
+                *registry.tools_for(active),
+                *registry.tools_for(step_skills),
+                *registry.tools_for(chosen),
+            ]
         )
         bound = deps.llm_executor.bind_tools(tools) if tools else deps.llm_executor
 
@@ -179,10 +259,15 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             skill_names, settings.skill_context_max_chars
         )
         prior = prompts.summarize_results(state.get("step_results") or [])
-        system = prompts.execute_system_prompt(skill_ctx, deps.schema, [t.name for t in tools])
+        system = prompts.execute_system_prompt(
+            skill_ctx,
+            deps.schema,
+            [t.name for t in tools],
+            registry.catalog(),
+            chart_tools_meta,
+        )
         human = prompts.execute_user_prompt(step, prior)
 
-        buffer = state.get("step_messages") or []
         if not buffer:
             emit_event(
                 {
@@ -222,16 +307,31 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         model's final text *is* the answer (streamed as ``answer_token``).
         """
         task = state.get("task", "")
+        buffer = state.get("step_messages") or []
+        chosen = _requested_skills(buffer)
+        requested = [deps.tools_by_name[name] for name in _requested_tools(buffer)]
         active = state.get("active_skills") or []
-        tools = _dedupe_tools([*deps.base_tools, *registry.tools_for(active)])
+        tools = _dedupe_tools(
+            [
+                *deps.resident_tools,
+                *requested,
+                *registry.tools_for(active),
+                *registry.tools_for(chosen),
+            ]
+        )
         bound = deps.llm_executor.bind_tools(tools) if tools else deps.llm_executor
 
         skill_ctx, _ = registry.render_active_skill_context(
-            active, settings.skill_context_max_chars
+            [*active, *chosen], settings.skill_context_max_chars
         )
-        system = prompts.direct_system_prompt(skill_ctx, deps.schema, [t.name for t in tools])
+        system = prompts.direct_system_prompt(
+            skill_ctx,
+            deps.schema,
+            [t.name for t in tools],
+            registry.catalog(),
+            chart_tools_meta,
+        )
 
-        buffer = state.get("step_messages") or []
         messages = [SystemMessage(content=system), HumanMessage(content=task), *buffer]
         ai: AIMessage = await bound.ainvoke(messages)
 
@@ -352,10 +452,8 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         # so here we just promote that message to the conversation and clean up.
         if state.get("mode") == "simple":
             buffer = state.get("step_messages") or []
-            last_ai = next(
-                (m for m in reversed(buffer) if isinstance(m, AIMessage)), None
-            )
-            final = (_as_text(last_ai.content).strip() if last_ai is not None else "")
+            last_ai = next((m for m in reversed(buffer) if isinstance(m, AIMessage)), None)
+            final = _as_text(last_ai.content).strip() if last_ai is not None else ""
             final = final or "(no answer produced)"
             emit_event({"event": "final", "answer": final})
             removals = [RemoveMessage(id=m.id) for m in buffer if getattr(m, "id", None)]

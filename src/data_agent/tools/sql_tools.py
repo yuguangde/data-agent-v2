@@ -7,6 +7,10 @@ Defense in depth:
   * stacked statements (``;`` in the middle) are rejected;
   * a row ``LIMIT`` is appended / clamped.
 
+``validate_sql`` additionally runs a four-layer parse → validate → repair → emit
+pipeline (see :mod:`data_agent.tools.sql_validator`) so the LLM can pre-check a
+query and receive an auto-repaired, executable version.
+
 All tools return error *strings* instead of raising so the LLM can recover.
 """
 
@@ -19,6 +23,8 @@ from pathlib import Path
 from langchain_core.tools import BaseTool, tool
 from tabulate import tabulate
 
+from .sql_validator import validate_sql as validate_sql_report
+
 _ALLOWED_START = re.compile(r"^\s*(select|with|explain|pragma)\b", re.IGNORECASE)
 _DENY = re.compile(
     r"\b(insert|update|delete|drop|alter|create|attach|detach|replace|truncate|"
@@ -26,7 +32,6 @@ _DENY = re.compile(
     re.IGNORECASE,
 )
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_LIMIT_RE = re.compile(r"\blimit\b", re.IGNORECASE)
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -49,11 +54,18 @@ def _validate_query(query: str) -> str | None:
     return None
 
 
-def _apply_limit(query: str, limit: int) -> str:
-    stripped = query.strip().rstrip(";").strip()
-    if _LIMIT_RE.search(stripped):
-        return stripped
-    return f"{stripped} LIMIT {limit}"
+def _load_catalog(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """Return ``{table_or_view: {columns}}`` (lower-cased) for semantic checks."""
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master "
+        "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    catalog: dict[str, set[str]] = {}
+    for (name,) in rows:
+        safe = name.replace('"', '""')
+        info = conn.execute(f'PRAGMA table_info("{safe}")').fetchall()
+        catalog[name.lower()] = {row[1].lower() for row in info}
+    return catalog
 
 
 def _format_rows(cursor: sqlite3.Cursor) -> str:
@@ -119,6 +131,10 @@ def build_sql_tools(db_path: Path, max_limit: int = 200) -> list[BaseTool]:
     def run_sql(query: str, limit: int = 100) -> str:
         """Run a single read-only SQL query and return rows as a table.
 
+        Every query first goes through the four-layer validator (parse → rules →
+        repair → emit): a ``blocked`` verdict refuses to run, otherwise the
+        emitted (possibly repaired / row-limited) SQL is executed.
+
         Args:
             query: A SELECT / WITH / PRAGMA query. Mutating statements are rejected.
             limit: Max rows to return (clamped to the server maximum).
@@ -130,12 +146,25 @@ def build_sql_tools(db_path: Path, max_limit: int = 200) -> list[BaseTool]:
             effective_limit = max(1, min(int(limit), max_limit))
         except (TypeError, ValueError):
             effective_limit = 100
-        final_query = _apply_limit(query, effective_limit)
         try:
             conn = _open()
         except Exception as exc:  # noqa: BLE001
             return f"Error: {exc}"
         try:
+            try:
+                catalog = _load_catalog(conn)
+            except Exception:  # noqa: BLE001 - semantic checks are best-effort
+                catalog = None
+            report = validate_sql_report(
+                query,
+                source_dialect="sqlite",
+                target_dialect="sqlite",
+                max_limit=effective_limit,
+                catalog=catalog,
+            )
+            if report.blocked:
+                return f"Error: SQL validation failed.\n{report.render()}"
+            final_query = report.sql or query
             cursor = conn.execute(final_query)
             return _format_rows(cursor)
         except Exception as exc:  # noqa: BLE001
@@ -143,7 +172,40 @@ def build_sql_tools(db_path: Path, max_limit: int = 200) -> list[BaseTool]:
         finally:
             conn.close()
 
-    return [list_tables, describe_table, run_sql]
+    @tool
+    def validate_sql(query: str, dialect: str = "sqlite") -> str:
+        """Validate a SQL query through parse → rule-check → repair → emit.
+
+        Enforces read-only safety, flags structural/semantic problems, auto-repairs
+        what it can (e.g. adds a missing LIMIT) and returns the final SQL to run
+        together with a verdict: approved / needs_review / blocked.
+
+        Args:
+            query: The single SQL statement to validate.
+            dialect: Input dialect to parse as (default 'sqlite'; output is SQLite).
+        """
+        catalog = None
+        try:
+            conn = _open()
+        except Exception:  # noqa: BLE001 - still validate when the DB is unavailable
+            conn = None
+        if conn is not None:
+            try:
+                catalog = _load_catalog(conn)
+            except Exception:  # noqa: BLE001 - semantic checks are best-effort
+                catalog = None
+            finally:
+                conn.close()
+        report = validate_sql_report(
+            query,
+            source_dialect=dialect,
+            target_dialect="sqlite",
+            max_limit=max_limit,
+            catalog=catalog,
+        )
+        return report.render()
+
+    return [list_tables, describe_table, run_sql, validate_sql]
 
 
 def schema_summary(db_path: Path) -> str:

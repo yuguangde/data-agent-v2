@@ -49,6 +49,7 @@ async def sync_and_apply(app: Any) -> SyncResult:
         llm_planner=deps.llm_planner,
         llm_executor=deps.llm_executor,
         skill_catalog=new_catalog,
+        extra_lazy_tools=getattr(app.state, "chart_tools", None),
     )
     new_graph = build_graph(new_deps, checkpointer=app.state.checkpointer)
 

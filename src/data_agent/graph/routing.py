@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from langchain_core.messages import AIMessage
+from langgraph.graph import END
 
 from .state import AgentState
 
 
 def route_after_select(state: AgentState) -> str:
-    """Return ``"direct"`` for simple requests, else ``"plan"`` for multi-step ones."""
+    """Return ``END`` to ask a clarifying question, ``"direct"`` for simple requests,
+    else ``"plan"`` for multi-step ones."""
+    if state.get("mode") == "clarify":
+        return END
     return "direct" if state.get("mode") == "simple" else "plan"
 
 

@@ -48,7 +48,9 @@ def build_graph(deps: Deps, checkpointer: Any | None = None):
 
     graph.add_edge(START, "select_skills")
     graph.add_conditional_edges(
-        "select_skills", route_after_select, {"direct": "direct", "plan": "plan"}
+        "select_skills",
+        route_after_select,
+        {"direct": "direct", "plan": "plan", END: END},
     )
     graph.add_edge("plan", "execute")
 

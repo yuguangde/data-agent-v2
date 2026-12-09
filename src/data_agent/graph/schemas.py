@@ -56,14 +56,26 @@ class ReplanDecision(BaseModel):
 
 
 class SkillSelection(BaseModel):
-    """Which skills the request needs, and how much routing it needs."""
+    """Routing decision for a request: complexity + optional clarification.
 
-    skills: list[str] = Field(
-        default_factory=list, description="Names of skills to activate for this request."
-    )
+    Which skills to use is decided later, per step, by the executor via
+    ``use_skill`` — not here.
+    """
+
     complexity: Literal["simple", "complex"] = Field(
         default="complex",
         description="'simple' when the request can be answered directly (optionally with a "
         "few tool calls, no multi-step reasoning); 'complex' when it needs a multi-step plan.",
+    )
+    needs_clarification: bool = Field(
+        default=False,
+        description="True ONLY when an essential detail cannot be inferred from the "
+        "conversation or sensible defaults and would materially change the result; "
+        "otherwise false (infer, or proceed with a sensible default).",
+    )
+    clarifying_question: str = Field(
+        default="",
+        description="A single concise question to ask the user when needs_clarification "
+        "is true; empty otherwise.",
     )
     reason: str = Field(default="", description="Why these skills / complexity were chosen.")

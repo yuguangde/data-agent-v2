@@ -43,6 +43,25 @@ class Settings(BaseSettings):
     skill_sync_enabled: bool = True
     skill_sync_interval_seconds: int = 300
 
+    # Tools — how many candidates ``search_tools`` returns per query.
+    tool_search_k: int = 8
+
+    # AntV chart MCP server (@antv/mcp-server-chart). Its ``generate_*_chart``
+    # tools are discovered once at startup over stdio (spawns ``npx``) and
+    # registered as on-demand *lazy* tools (family: visualization), so they are
+    # only bound after ``load_tools`` names them. Discovery degrades to "no
+    # chart tools" if npx/node or the network is unavailable.
+    chart_mcp_enabled: bool = True
+    chart_mcp_command: str = "npx"
+    chart_mcp_args: str = "-y @antv/mcp-server-chart"
+    chart_mcp_timeout_seconds: float = 30.0
+    # Optional overrides forwarded to the chart server process.
+    # VIS_REQUEST_SERVER: self-host a private rendering service (data stays local).
+    chart_mcp_vis_request_server: str = ""
+    chart_mcp_service_id: str = ""
+    # Comma-separated tool names to hide from the model, e.g. generate_spreadsheet.
+    chart_mcp_disabled_tools: str = ""
+
     # Skill store — metadata in MySQL, original files in MinIO.
     mysql_host: str = "127.0.0.1"
     mysql_port: int = 3306

@@ -5,20 +5,89 @@ from __future__ import annotations
 from .schemas import Plan, Step, StepResult
 
 
-def select_skills_prompt(task: str, catalog: list[dict[str, str]]) -> str:
-    lines = [f"- {c['name']}: {c['description']}" for c in catalog]
-    catalog_text = "\n".join(lines) if lines else "(no skills available)"
+def _message_text(content: object) -> str:
+    """Flatten a message ``content`` (str or list of blocks) to text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and "text" in block:
+                parts.append(str(block["text"]))
+            elif isinstance(block, str):
+                parts.append(block)
+        return " ".join(parts)
+    return str(content) if content is not None else ""
+
+
+def _render_catalog(catalog: list[dict[str, str]] | None) -> str:
+    """Render the cheap ``name: description`` skill catalog for a prompt."""
+    if not catalog:
+        return ""
+    return "\n".join(f"- {c['name']}: {c['description']}" for c in catalog)
+
+
+def _render_chart_guidance(chart_tools: list[dict[str, str]] | None) -> str:
+    """A conditional instruction to render charts via the on-demand tools.
+
+    Without this the model has only SQL/pandas in view and tends to answer a
+    "draw a trend chart" request with a markdown table. The tools are lazy, so
+    list their exact names and tell the model to ``load_tools`` then call.
+    """
+    if not chart_tools:
+        return ""
+    names = ", ".join(c["name"] for c in chart_tools)
     return (
-        "You are routing a data-analysis request. Do two things:\n"
-        "1. Select optional capability packs (skills) that are clearly useful; return "
-        "an empty list when none apply. Use the exact skill names from the catalog.\n"
-        "2. Judge the request's complexity. Use 'simple' when it can be answered "
+        "Visualization tools are available on demand and render a chart, returning an "
+        "image URL. When — and only when — the user asks for a chart, plot, trend line "
+        "or any visual (图表、趋势图、折线图、柱状图、饼图、可视化、画一张图), do NOT answer "
+        "with just a table: call `load_tools([...])` with the best-matching tool from "
+        f"[{names}], then on your next turn call that `generate_*_chart` tool with the "
+        "data and include the returned URL in your answer as a markdown image, e.g. "
+        "`![图表](URL)`."
+    )
+
+
+def summarize_history(messages: list, max_chars: int = 2000) -> str:
+    """Render the prior conversation (excluding the current request) for triage."""
+    if not messages:
+        return ""
+    # The last message is the current request, passed separately as ``task``.
+    prior = messages[:-1]
+    lines = []
+    for message in prior:
+        kind = getattr(message, "type", None)
+        if kind == "human":
+            role = "User"
+        elif kind == "ai":
+            role = "Assistant"
+        else:
+            continue
+        text = _message_text(getattr(message, "content", "")).strip()
+        if text:
+            lines.append(f"{role}: {text}")
+    history = "\n".join(lines)
+    return history[-max_chars:] if len(history) > max_chars else history
+
+
+def select_skills_prompt(task: str, history: str = "") -> str:
+    parts = [
+        "You are triaging a data-analysis request. Do two things:\n"
+        "1. Judge the request's complexity. Use 'simple' when it can be answered "
         "directly — optionally with one or a few tool calls — with no multi-step "
         "reasoning. Use 'complex' when it needs several dependent steps or multi-part "
-        "analysis that benefits from an explicit plan.\n\n"
-        f"Available skills:\n{catalog_text}\n\n"
-        f"User request:\n{task}"
-    )
+        "analysis that benefits from an explicit plan.\n"
+        "2. Decide whether you must ask ONE clarifying question before acting. First try "
+        "to infer any missing details (time range, metric definition, filters, Top-N, "
+        "granularity, etc.) from the conversation history or a sensible default. Set "
+        "needs_clarification=true ONLY when a missing detail is essential, cannot be "
+        "inferred, and would materially change the result; then put a single concise "
+        "question in clarifying_question. Otherwise leave it false and proceed.",
+    ]
+    if history:
+        parts.append("Conversation so far:\n" + history)
+    parts.append(f"User request:\n{task}")
+    return "\n\n".join(parts)
 
 
 def plan_prompt(task: str, skill_context: str, schema: str) -> str:
@@ -35,7 +104,13 @@ def plan_prompt(task: str, skill_context: str, schema: str) -> str:
     return "\n\n".join(parts)
 
 
-def direct_system_prompt(skill_context: str, schema: str, tool_names: list[str]) -> str:
+def direct_system_prompt(
+    skill_context: str,
+    schema: str,
+    tool_names: list[str],
+    catalog: list[dict[str, str]] | None = None,
+    chart_tools: list[dict[str, str]] | None = None,
+) -> str:
     tools = ", ".join(tool_names) if tool_names else "(none)"
     parts = [
         "You are a data-analysis assistant answering the user's request directly. "
@@ -43,14 +118,35 @@ def direct_system_prompt(skill_context: str, schema: str, tool_names: list[str])
         "reasoning internal and reply with a clear, concrete final answer — do not "
         "produce a plan or narrate step numbers.\n"
         f"Available tools: {tools}.",
-        f"Database schema:\n{schema}",
     ]
+    catalog_text = _render_catalog(catalog)
+    if catalog_text:
+        parts.append(
+            "If you need a specialized capability, first call the `use_skill` tool with "
+            "one of these skill names; that skill's tools become available on your next "
+            "turn:\n" + catalog_text
+        )
+    parts.append(
+        "More tools are available on demand. If the tools you already have are not "
+        "enough, call `search_tools` to find candidates, then `load_tools([...])` to "
+        "make them callable on your next turn. Prefer the tools you already have first."
+    )
+    chart_guidance = _render_chart_guidance(chart_tools)
+    if chart_guidance:
+        parts.append(chart_guidance)
+    parts.append(f"Database schema:\n{schema}")
     if skill_context:
         parts.append("Skill instructions:\n" + skill_context)
     return "\n\n".join(parts)
 
 
-def execute_system_prompt(skill_context: str, schema: str, tool_names: list[str]) -> str:
+def execute_system_prompt(
+    skill_context: str,
+    schema: str,
+    tool_names: list[str],
+    catalog: list[dict[str, str]] | None = None,
+    chart_tools: list[dict[str, str]] | None = None,
+) -> str:
     tools = ", ".join(tool_names) if tool_names else "(none)"
     parts = [
         "You are a careful data-analysis executor working on ONE step of a plan. "
@@ -58,8 +154,23 @@ def execute_system_prompt(skill_context: str, schema: str, tool_names: list[str]
         "with the concrete result (numbers, tables, findings). When done, reply with "
         "plain text — do not call a tool again unless you still need data.\n"
         f"Available tools for this step: {tools}.",
-        f"Database schema:\n{schema}",
     ]
+    catalog_text = _render_catalog(catalog)
+    if catalog_text:
+        parts.append(
+            "If this step needs a specialized capability, first call the `use_skill` "
+            "tool with one of these skill names; that skill's tools become available on "
+            "your next turn:\n" + catalog_text
+        )
+    parts.append(
+        "More tools are available on demand. If the tools you already have are not "
+        "enough, call `search_tools` to find candidates, then `load_tools([...])` to "
+        "make them callable on your next turn. Prefer the tools you already have first."
+    )
+    chart_guidance = _render_chart_guidance(chart_tools)
+    if chart_guidance:
+        parts.append(chart_guidance)
+    parts.append(f"Database schema:\n{schema}")
     if skill_context:
         parts.append("Skill instructions:\n" + skill_context)
     return "\n\n".join(parts)
