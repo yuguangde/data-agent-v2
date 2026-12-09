@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 
 from data_agent.graph.schemas import Plan, ReplanDecision, SkillSelection, Step
+from data_agent.run_manager import RunManager
 
 
 @tool("generate_bar_chart", description="Generate a bar chart from categorical data.")
@@ -461,3 +465,164 @@ async def test_skill_selection_prompt_includes_history(build_test_graph):
 
     assert values["final_answer"] == "ok"
     assert values["mode"] == "simple"
+
+
+async def test_followup_rewritten_into_standalone_task(build_test_graph):
+    planner = FakeLLM(
+        structured={
+            "SkillSelection": SkillSelection(
+                complexity="simple",
+                reason="elliptical follow-up",
+                rewritten_task="哪个产品类别的总销量最高？",
+            )
+        }
+    )
+    executor = FakeLLM(chat=[AIMessage(content="Clothing 78 件，最高")])
+    graph, deps = build_test_graph(planner, executor)
+
+    values = await graph.ainvoke(
+        {
+            "task": "那总销量呢",
+            "messages": [
+                HumanMessage(content="哪个产品类别的总收入最高？"),
+                AIMessage(content="Clothing 最高"),
+                HumanMessage(content="那总销量呢"),
+            ],
+        },
+        config={"configurable": {"thread_id": "t-rewrite"}, "recursion_limit": 50},
+    )
+
+    # The executor sees the self-contained task, not the raw fragment.
+    human = executor.seen_messages[0][1]
+    assert human.content == "哪个产品类别的总销量最高？"
+    assert values["resolved_task"] == "哪个产品类别的总销量最高？"
+    # The original request is preserved for display.
+    assert values["task"] == "那总销量呢"
+    assert values["final_answer"] == "Clothing 78 件，最高"
+    assert values["mode"] == "simple"
+
+
+async def test_direct_injects_recent_history(build_test_graph):
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="follow-up")}
+    )
+    executor = FakeLLM(chat=[AIMessage(content="ok")])
+    graph, deps = build_test_graph(planner, executor)
+
+    await graph.ainvoke(
+        {
+            "task": "那画成图呢",
+            "messages": [
+                HumanMessage(content="看看营收"),
+                AIMessage(content="营收是 100 万"),
+                HumanMessage(content="那画成图呢"),
+            ],
+        },
+        config={"configurable": {"thread_id": "t-history-inject"}, "recursion_limit": 50},
+    )
+
+    # Safety net: bounded prior turns are injected even without a rewrite.
+    system = executor.seen_messages[0][0]
+    assert "Recent conversation" in system.content
+    assert "营收是 100 万" in system.content
+
+
+async def test_direct_omits_history_on_first_turn(build_test_graph):
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="plain")}
+    )
+    executor = FakeLLM(chat=[AIMessage(content="ok")])
+    graph, deps = build_test_graph(planner, executor)
+
+    await _run(graph, task="say hi")
+
+    system = executor.seen_messages[0][0]
+    assert "Recent conversation" not in system.content
+
+
+class _GatedExecutor:
+    """An executor whose reply blocks until ``gate`` is set (a slow run)."""
+
+    def __init__(self, gate: asyncio.Event):
+        self.gate = gate
+
+    def bind_tools(self, tools):
+        return self
+
+    async def ainvoke(self, messages):
+        await self.gate.wait()
+        return AIMessage(content="done")
+
+
+async def test_run_manager_completes_and_replays(build_test_graph):
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="plain")}
+    )
+    executor = FakeLLM(chat=[AIMessage(content="hi")])
+    graph, deps = build_test_graph(planner, executor)
+
+    manager = RunManager(graph)
+    config = {"configurable": {"thread_id": "t-rm-1"}, "recursion_limit": 50}
+    await manager.start(
+        "t-rm-1", {"task": "say hi", "messages": [HumanMessage("say hi")]}, config
+    )
+
+    frames = [frame async for frame in manager.subscribe("t-rm-1")]
+
+    assert await manager.status("t-rm-1") == "done"
+    assert frames[0]["event"] == "run_started"
+    assert frames[-1]["event"] == "end"
+    # Event ids are monotonic, so a client can resume from any of them.
+    ids = [int(f["id"]) for f in frames]
+    assert ids == sorted(ids) and ids[0] == 1
+    assert json.loads(frames[-1]["data"])["answer"] == "hi"
+
+
+async def test_run_manager_survives_subscriber_disconnect(build_test_graph):
+    gate = asyncio.Event()
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="plain")}
+    )
+    graph, deps = build_test_graph(planner, _GatedExecutor(gate))
+
+    manager = RunManager(graph)
+    config = {"configurable": {"thread_id": "t-rm-2"}, "recursion_limit": 50}
+    await manager.start(
+        "t-rm-2", {"task": "say hi", "messages": [HumanMessage("say hi")]}, config
+    )
+
+    # Consume one event, then drop the subscriber — as a browser refresh would.
+    sub = manager.subscribe("t-rm-2")
+    first = await sub.__anext__()
+    assert first["event"] == "run_started"
+    await sub.aclose()
+
+    # The run is still blocked on the executor: the dropped connection did not
+    # cancel it. Releasing the gate lets it finish normally.
+    assert await manager.running("t-rm-2")
+    gate.set()
+    rest = [frame async for frame in manager.subscribe("t-rm-2")]
+    assert rest[-1]["event"] == "end"
+    assert await manager.status("t-rm-2") == "done"
+
+
+async def test_run_manager_replays_from_offset(build_test_graph):
+    planner = FakeLLM(
+        structured={"SkillSelection": SkillSelection(complexity="simple", reason="plain")}
+    )
+    executor = FakeLLM(chat=[AIMessage(content="hi")])
+    graph, deps = build_test_graph(planner, executor)
+
+    manager = RunManager(graph)
+    config = {"configurable": {"thread_id": "t-rm-3"}, "recursion_limit": 50}
+    await manager.start(
+        "t-rm-3", {"task": "say hi", "messages": [HumanMessage("say hi")]}, config
+    )
+    full = [frame async for frame in manager.subscribe("t-rm-3")]
+
+    midpoint = full[len(full) // 2]["id"]
+    resumed = [
+        frame async for frame in manager.subscribe("t-rm-3", last_event_id=midpoint)
+    ]
+    assert all(int(f["id"]) > int(midpoint) for f in resumed)
+    assert resumed[-1]["event"] == "end"

@@ -63,10 +63,18 @@ async def lifespan(app: FastAPI):
     graph = build_graph(deps, checkpointer=checkpointer)
     tracing = AgentTracing.from_settings(settings)
 
+    # Supervises agent runs independently of their SSE connections so a client
+    # refresh does not abort an in-flight run. Picks Redis (multi-worker) or the
+    # in-process manager based on RUN_BACKEND.
+    from ..run_manager import build_run_manager
+
+    run_manager = await build_run_manager(settings, graph)
+
     app.state.settings = settings
     app.state.deps = deps
     app.state.graph = graph
     app.state.checkpointer = checkpointer
+    app.state.run_manager = run_manager
     app.state.skill_store = skill_store
     app.state.sync_service = sync_service
     app.state.skill_catalog = skill_catalog
@@ -93,6 +101,8 @@ async def lifespan(app: FastAPI):
     finally:
         if scheduler is not None:
             scheduler.shutdown(wait=False)
+        # Cancel detached runs before tearing down the checkpointer they write to.
+        await run_manager.shutdown()
         tracing.shutdown()
         await exit_stack.aclose()
 

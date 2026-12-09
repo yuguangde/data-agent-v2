@@ -105,6 +105,39 @@ class Conversation(Base):
     )
 
 
+class AgentRun(Base):
+    """Durable status for a thread's most recent (or current) agent run.
+
+    The live event stream lives in Redis; this table is the authoritative,
+    queryable record of run status so it survives worker/Redis restarts. One row
+    per thread (the latest run) keeps it simple.
+    """
+
+    __tablename__ = "data_agent_run"
+    __table_args__ = {
+        "mysql_engine": "InnoDB",
+        "mysql_charset": "utf8mb4",
+        "mysql_collate": "utf8mb4_general_ci",
+    }
+
+    thread_id: Mapped[str] = mapped_column(String(150), primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="running", server_default="running"
+    )
+    last_event_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="0", server_default="0"
+    )
+    error: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    worker_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP"), onupdate=func.now()
+    )
+
+
 def _url(settings: Settings, *, database: str | None) -> URL:
     return URL.create(
         drivername="mysql+pymysql",
@@ -342,7 +375,52 @@ def delete_conversation(settings: Settings, *, thread_id: str, user_id: int) -> 
     return True
 
 
+# ---------- run status ----------
+
+
+def upsert_run(
+    settings: Settings,
+    *,
+    thread_id: str,
+    user_id: int | None,
+    status: str,
+    last_event_id: str,
+    error: str | None = None,
+    worker_id: str | None = None,
+) -> None:
+    """Insert or update a thread's durable run-status row.
+
+    A single row per thread (the latest run) is overwritten on each transition,
+    so the table always reflects the current/last run even across worker and
+    Redis restarts.
+    """
+    stmt = mysql_insert(AgentRun).values(
+        thread_id=thread_id,
+        user_id=user_id,
+        status=status,
+        last_event_id=last_event_id,
+        error=error,
+        worker_id=worker_id,
+    )
+    stmt = stmt.on_duplicate_key_update(
+        user_id=user_id,
+        status=status,
+        last_event_id=last_event_id,
+        error=error,
+        worker_id=worker_id,
+        updated_at=func.now(),
+    )
+    with session_for(settings) as session:
+        session.execute(stmt)
+
+
+def get_run_row(settings: Settings, thread_id: str) -> AgentRun | None:
+    with session_for(settings) as session:
+        return session.get(AgentRun, thread_id)
+
+
 __all__ = [
+    "AgentRun",
     "Base",
     "Conversation",
     "Skill",
@@ -354,6 +432,7 @@ __all__ = [
     "find_skill_by_name",
     "get_conversation",
     "get_engine",
+    "get_run_row",
     "get_skill_row",
     "get_user_by_id",
     "get_user_by_username",
@@ -363,4 +442,5 @@ __all__ = [
     "session_for",
     "set_skill_enabled",
     "touch_conversation",
+    "upsert_run",
 ]

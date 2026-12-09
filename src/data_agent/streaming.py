@@ -24,8 +24,9 @@ def _chunk_text(content: Any) -> str:
     return ""
 
 
-def _sse(event: str, payload: dict[str, Any]) -> dict[str, str]:
-    return {"event": event, "data": json.dumps(payload, default=str)}
+def sse_frame(seq: int | str, event: str, payload: dict[str, Any]) -> dict[str, str]:
+    """A single SSE frame carrying a monotonic ``id`` for reconnect/resume."""
+    return {"event": event, "data": json.dumps(payload, default=str), "id": str(seq)}
 
 
 def dump(value: Any) -> Any:
@@ -72,15 +73,19 @@ def state_summary(values: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def stream_events(graph, input_state: dict, config: dict) -> AsyncIterator[dict[str, str]]:
-    """Yield SSE event dicts for one agent run.
+async def translate_events(
+    graph, input_state: dict | None, config: dict
+) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    """Yield ``(event, payload)`` pairs for one agent run.
 
     Structured events come from ``custom`` stream writes emitted inside nodes;
     assistant tokens come from the ``messages`` stream: ``execute`` reasoning is
     tagged ``token`` (process panel), while ``direct`` and ``finalize`` output are
-    tagged ``answer_token`` (the streamed final answer).
+    tagged ``answer_token`` (the streamed final answer). The terminal ``end``
+    event carries the run summary. Passing ``input_state=None`` resumes an
+    interrupted run from its checkpoint.
     """
-    yield _sse("run_started", {"thread_id": config.get("configurable", {}).get("thread_id")})
+    yield "run_started", {"thread_id": config.get("configurable", {}).get("thread_id")}
     try:
         async for mode, chunk in graph.astream(
             input_state,
@@ -98,26 +103,25 @@ async def stream_events(graph, input_state: dict, config: dict) -> AsyncIterator
                         continue
                     text = _chunk_text(getattr(message_chunk, "content", ""))
                     if text:
-                        yield _sse("token", {"text": text})
+                        yield "token", {"text": text}
                 elif node == "direct":
                     # A simple request's own reply → streamed into the answer.
                     if getattr(message_chunk, "tool_call_chunks", None):
                         continue
                     text = _chunk_text(getattr(message_chunk, "content", ""))
                     if text:
-                        yield _sse("answer_token", {"text": text})
+                        yield "answer_token", {"text": text}
                 elif node == "finalize":
                     # The final answer → streamed into the assistant message.
                     text = _chunk_text(getattr(message_chunk, "content", ""))
                     if text:
-                        yield _sse("answer_token", {"text": text})
+                        yield "answer_token", {"text": text}
             elif mode == "custom":
                 if isinstance(chunk, dict) and "event" in chunk:
-                    event = chunk["event"]
-                    yield _sse(event, chunk)
+                    yield chunk["event"], chunk
             # "updates" intentionally ignored: structured events come from custom.
     except Exception as exc:  # noqa: BLE001 - surface as an SSE error event
-        yield _sse("error", {"message": f"{type(exc).__name__}: {exc}"})
+        yield "error", {"message": f"{type(exc).__name__}: {exc}"}
         return
 
     try:
@@ -125,4 +129,4 @@ async def stream_events(graph, input_state: dict, config: dict) -> AsyncIterator
         summary = state_summary(snapshot.values if snapshot else {})
     except Exception as exc:  # noqa: BLE001
         summary = {"error": str(exc)}
-    yield _sse("end", summary)
+    yield "end", summary

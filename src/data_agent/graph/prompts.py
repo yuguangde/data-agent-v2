@@ -71,9 +71,24 @@ def summarize_history(messages: list, max_chars: int = 2000) -> str:
     return history[-max_chars:] if len(history) > max_chars else history
 
 
+def _render_recent_history(history: str) -> str:
+    """A bounded recent-conversation block for the direct path.
+
+    Injected only as a safety net so an elliptical follow-up the triage rewrite
+    missed still has context. The current request is already self-contained.
+    """
+    if not history:
+        return ""
+    return (
+        "Recent conversation (context only — the request you must answer is already "
+        "self-contained; answer it directly and do not re-answer earlier questions):\n"
+        + history
+    )
+
+
 def select_skills_prompt(task: str, history: str = "") -> str:
     parts = [
-        "You are triaging a data-analysis request. Do two things:\n"
+        "You are triaging a data-analysis request. Do three things:\n"
         "1. Judge the request's complexity. Use 'simple' when it can be answered "
         "directly — optionally with one or a few tool calls — with no multi-step "
         "reasoning. Use 'complex' when it needs several dependent steps or multi-part "
@@ -83,7 +98,14 @@ def select_skills_prompt(task: str, history: str = "") -> str:
         "granularity, etc.) from the conversation history or a sensible default. Set "
         "needs_clarification=true ONLY when a missing detail is essential, cannot be "
         "inferred, and would materially change the result; then put a single concise "
-        "question in clarifying_question. Otherwise leave it false and proceed.",
+        "question in clarifying_question. Otherwise leave it false and proceed.\n"
+        "3. Rewrite the request into a fully self-contained task in rewritten_task. When "
+        "the request is an elliptical follow-up that only makes sense with the "
+        "conversation (references like 'that', 'then', 'what about X', or a bare metric "
+        "with no subject), resolve it against the conversation so it can be understood "
+        "with no history (e.g. '那总销量呢' after '哪个产品类别的总收入最高？' becomes "
+        "'哪个产品类别的总销量最高？'). If it is already self-contained or there is no "
+        "conversation history, return it unchanged. Never invent details.",
     ]
     if history:
         parts.append("Conversation so far:\n" + history)
@@ -111,6 +133,7 @@ def direct_system_prompt(
     tool_names: list[str],
     catalog: list[dict[str, str]] | None = None,
     chart_tools: list[dict[str, str]] | None = None,
+    history: str = "",
 ) -> str:
     tools = ", ".join(tool_names) if tool_names else "(none)"
     parts = [
@@ -135,6 +158,9 @@ def direct_system_prompt(
     chart_guidance = _render_chart_guidance(chart_tools)
     if chart_guidance:
         parts.append(chart_guidance)
+    history_block = _render_recent_history(history)
+    if history_block:
+        parts.append(history_block)
     parts.append(f"Database schema:\n{schema}")
     if skill_context:
         parts.append("Skill instructions:\n" + skill_context)

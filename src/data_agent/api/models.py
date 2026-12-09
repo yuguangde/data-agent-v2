@@ -44,6 +44,11 @@ class ThreadResponse(BaseModel):
     iterations: int = 0
     done: bool = False
     next: list[str] = Field(default_factory=list)
+    # Live run state so a reloaded client knows whether to reattach, and from
+    # which event id to resume. Event ids are opaque strings (Redis uses
+    # "<ms>-<seq>" ids; the in-process manager uses "<seq>").
+    status: str | None = None
+    last_event_id: str = "0"
 
 
 class ConversationSummary(BaseModel):

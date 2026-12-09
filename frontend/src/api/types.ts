@@ -70,6 +70,10 @@ export interface ThreadDetail {
   iterations: number;
   done: boolean;
   next: string[];
+  /** Live run state: running | done | error | cancelled | interrupted | null. */
+  status?: string | null;
+  /** Highest event id buffered server-side for this thread's current run. */
+  last_event_id?: string;
 }
 
 // One parsed Server-Sent Event from the backend. `data` is the JSON payload.
@@ -77,4 +81,6 @@ export interface SSEEvent {
   event: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: any;
+  /** Monotonic event id, used to resume a dropped stream. */
+  id?: string;
 }

@@ -20,6 +20,14 @@ from . import prompts
 from .schemas import Plan, ReplanDecision, SkillSelection, Step, StepResult
 from .state import AgentState
 
+# Bound on the recent-conversation text injected into the simple/direct prompt.
+_RECENT_HISTORY_CHARS = 1200
+
+
+def _resolve_task(state: AgentState) -> str:
+    """The self-contained task from triage, falling back to the raw request."""
+    return state.get("resolved_task") or state.get("task", "")
+
 
 def _as_text(content: Any) -> str:
     if isinstance(content, str):
@@ -143,6 +151,9 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         # Default to the safer path (plan) if routing fails.
         mode = "complex"
         clarify_question = ""
+        # Triage resolves an elliptical follow-up into a self-contained task; fall
+        # back to the raw request when it does not rewrite.
+        resolved_task = task
         try:
             decision: SkillSelection = await _structured(
                 deps.llm_planner,
@@ -152,6 +163,9 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
                 ),
             )
             mode = decision.complexity
+            rewritten = (getattr(decision, "rewritten_task", "") or "").strip()
+            if rewritten:
+                resolved_task = rewritten
             if decision.needs_clarification:
                 clarify_question = (decision.clarifying_question or "").strip()
         except Exception:  # noqa: BLE001 - triage is best-effort
@@ -171,6 +185,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             emit_event({"event": "final", "answer": clarify_question})
             return {
                 "active_skills": active,
+                "resolved_task": resolved_task,
                 "mode": "clarify",
                 "plan": None,
                 "current_step": 0,
@@ -187,6 +202,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         emit_event({"event": "triage", "mode": mode})
         result: dict[str, Any] = {
             "active_skills": active,
+            "resolved_task": resolved_task,
             "mode": mode,
             "tool_call_count": 0,
             "step_messages": removals,
@@ -198,7 +214,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
 
     # ------------------------------------------------------------------------ plan
     async def plan(state: AgentState) -> dict[str, Any]:
-        task = state.get("task", "")
+        task = _resolve_task(state)
         active = state.get("active_skills") or []
         skill_ctx, _ = registry.render_active_skill_context(
             active, settings.skill_context_max_chars
@@ -306,7 +322,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         Same ReAct mechanics as ``execute`` but with no plan/step bookkeeping: the
         model's final text *is* the answer (streamed as ``answer_token``).
         """
-        task = state.get("task", "")
+        task = _resolve_task(state)
         buffer = state.get("step_messages") or []
         chosen = _requested_skills(buffer)
         requested = [deps.tools_by_name[name] for name in _requested_tools(buffer)]
@@ -324,12 +340,18 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         skill_ctx, _ = registry.render_active_skill_context(
             [*active, *chosen], settings.skill_context_max_chars
         )
+        # Safety net (simple path): a bounded recent-conversation block so an
+        # elliptical follow-up the triage rewrite missed still has context.
+        history = prompts.summarize_history(
+            state.get("messages") or [], max_chars=_RECENT_HISTORY_CHARS
+        )
         system = prompts.direct_system_prompt(
             skill_ctx,
             deps.schema,
             [t.name for t in tools],
             registry.catalog(),
             chart_tools_meta,
+            history=history,
         )
 
         messages = [SystemMessage(content=system), HumanMessage(content=task), *buffer]
@@ -407,7 +429,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             decision: ReplanDecision = await _structured(
                 deps.llm_planner,
                 ReplanDecision,
-                prompts.replan_prompt(state.get("task", ""), plan_obj, results, remaining),
+                prompts.replan_prompt(_resolve_task(state), plan_obj, results, remaining),
             )
         except Exception:  # noqa: BLE001
             decision = ReplanDecision(action="finish", reason="replanner call failed")
@@ -421,7 +443,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             done_steps = plan_obj.steps[:idx]
             new_steps = _sanitize_steps(
                 [*done_steps, *decision.updated_steps],
-                fallback_desc=state.get("task", "Answer the request"),
+                fallback_desc=_resolve_task(state) or "Answer the request",
                 default_skills=state.get("active_skills") or [],
             )
             new_plan = Plan(rationale=plan_obj.rationale, steps=new_steps)
@@ -485,7 +507,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
                     SystemMessage(content=prompts.FINALIZE_SYSTEM),
                     HumanMessage(
                         content=prompts.finalize_prompt(
-                            state.get("task", ""), state.get("step_results") or []
+                            _resolve_task(state), state.get("step_results") or []
                         )
                     ),
                 ]

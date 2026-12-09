@@ -100,6 +100,17 @@ class Settings(BaseSettings):
     # Set CHECKPOINT_BACKEND=memory to keep threads in-process instead.
     checkpoint_backend: str = "mysql"
 
+    # Run supervision — events stream through Redis so any worker can serve a
+    # reconnecting client, and the durable status is recorded in MySQL.
+    # RUN_BACKEND: "auto" uses Redis when reachable, else falls back to an
+    # in-process manager (single worker only).
+    run_backend: str = "auto"  # auto | redis | memory
+    redis_url: str = "redis://127.0.0.1:6379/0"
+    # How long buffered events/terminal status are kept for late reconnects.
+    redis_event_ttl_seconds: int = 3600
+    # Liveness TTL for the "running" status key (refreshed by a heartbeat).
+    redis_status_ttl_seconds: int = 120
+
     # Web frontend
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     frontend_dist: str = "frontend/dist"

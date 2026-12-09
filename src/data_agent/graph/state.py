@@ -25,6 +25,10 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
 
     task: str
+    # Self-contained version of ``task`` produced by triage when the request is an
+    # elliptical follow-up (e.g. "那总销量呢" → "哪个产品类别的总销量最高？").
+    # Falls back to ``task`` when unset; the original ``task`` is kept for display.
+    resolved_task: str
     active_skills: list[str]
     # "simple" answers directly (optionally with tools); "complex" plans first.
     mode: str

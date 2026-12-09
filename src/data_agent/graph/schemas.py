@@ -78,4 +78,12 @@ class SkillSelection(BaseModel):
         description="A single concise question to ask the user when needs_clarification "
         "is true; empty otherwise.",
     )
+    rewritten_task: str = Field(
+        default="",
+        description="If the request is an elliptical follow-up that depends on the "
+        "conversation (references like 'that', 'then', 'what about X', or a bare "
+        "metric with no subject), rewrite it into a fully self-contained request here. "
+        "If it is already self-contained, return it unchanged. Never invent details "
+        "the conversation does not support.",
+    )
     reason: str = Field(default="", description="Why these skills / complexity were chosen.")
