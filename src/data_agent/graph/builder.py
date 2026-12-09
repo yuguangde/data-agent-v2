@@ -13,8 +13,8 @@ from .routing import (
     route_after_direct,
     route_after_execute,
     route_after_replan,
-    route_after_select,
     route_after_tools,
+    route_after_triage,
 )
 from .state import AgentState
 
@@ -24,9 +24,9 @@ def build_graph(deps: Deps, checkpointer: Any | None = None):
 
     Topology::
 
-        START -> select_skills  (also classifies simple vs complex)
-        select_skills -> (simple)  -> direct   (answer / tool calls, no plan)
-        select_skills -> (complex) -> plan -> execute
+        START -> triage  (also classifies simple vs complex)
+        triage -> (simple)  -> direct   (answer / tool calls, no plan)
+        triage -> (complex) -> plan -> execute
         direct -> (tool_calls) -> executor_tools -> direct     (ReAct inner loop)
         direct -> (no tool_calls) -> finalize -> END
         execute -> (tool_calls) -> executor_tools -> execute   (ReAct inner loop)
@@ -37,7 +37,7 @@ def build_graph(deps: Deps, checkpointer: Any | None = None):
     nodes = build_nodes(deps)
     graph = StateGraph(AgentState)
 
-    graph.add_node("select_skills", nodes["select_skills"])
+    graph.add_node("triage", nodes["triage"])
     graph.add_node("plan", nodes["plan"])
     graph.add_node("execute", nodes["execute"])
     graph.add_node("direct", nodes["direct"])
@@ -46,10 +46,10 @@ def build_graph(deps: Deps, checkpointer: Any | None = None):
     graph.add_node("replan", nodes["replan"])
     graph.add_node("finalize", nodes["finalize"])
 
-    graph.add_edge(START, "select_skills")
+    graph.add_edge(START, "triage")
     graph.add_conditional_edges(
-        "select_skills",
-        route_after_select,
+        "triage",
+        route_after_triage,
         {"direct": "direct", "plan": "plan", END: END},
     )
     graph.add_edge("plan", "execute")

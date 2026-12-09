@@ -13,10 +13,12 @@ from langgraph.prebuilt import ToolNode
 from .config import Settings
 from .events import emit_event
 from .skills.registry import SkillRegistry
+from .tools.contribution_tool import build_contribution_tool
 from .tools.pandas_tools import FrameStore, build_pandas_tools, default_frame_store
 from .tools.skill_tools import build_use_skill_tool
 from .tools.sql_tools import build_sql_tools, schema_summary
 from .tools.tool_catalog import (
+    ANALYTICS,
     VISUALIZATION,
     ToolCatalog,
     ToolEntry,
@@ -152,6 +154,23 @@ def build_deps(
         lazy_entries.append(
             ToolEntry(tool.name, tool.description or "", VISUALIZATION, keywords=keywords)
         )
+    # Built-in on-demand analysis operator: attribution / contribution. Not
+    # resident — the model discovers it via search_tools when a "why did it
+    # change / who contributed" question calls for it, then load_tools it.
+    contribution_tool = build_contribution_tool()
+    if contribution_tool.name not in seen_lazy:
+        seen_lazy.add(contribution_tool.name)
+        lazy_entries.append(
+            ToolEntry(
+                contribution_tool.name,
+                contribution_tool.description or "",
+                ANALYTICS,
+                keywords=(
+                    "归因 归因分析 贡献度 贡献 异动 异动归因 拆解 分解 因子 加法 乘法 除法 "
+                    "contribution attribution LMDI shift-share 环比 定位主因"
+                ),
+            )
+        )
     tool_catalog = ToolCatalog(lazy_entries)
 
     resident_tools: list[BaseTool] = [
@@ -165,7 +184,9 @@ def build_deps(
 
     # Import every tool once so the ToolNode can execute any of them; what the
     # model *sees* is controlled per step by what we bind (resident + loaded).
-    all_tools = _dedupe_tools([*resident_tools, *registry.all_tools(), *external_lazy])
+    all_tools = _dedupe_tools(
+        [*resident_tools, *registry.all_tools(), *external_lazy, contribution_tool]
+    )
     tools_by_name = {t.name: t for t in all_tools}
 
     tool_node = ToolNode(

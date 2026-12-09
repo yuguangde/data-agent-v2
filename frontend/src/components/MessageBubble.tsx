@@ -1,13 +1,15 @@
 import { UserOutlined } from '@ant-design/icons';
 import { Alert, Avatar, Tag } from 'antd';
+import { memo } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import type { Message } from '../api/types';
 import BrandMark from './BrandMark';
+import ClarificationPicker from './ClarificationPicker';
 import ProcessPanel from './ProcessPanel';
 
-export default function MessageBubble({ message }: { message: Message }) {
+function MessageBubble({ message, threadId }: { message: Message; threadId: string }) {
   const isUser = message.role === 'user';
 
   return (
@@ -47,6 +49,10 @@ export default function MessageBubble({ message }: { message: Message }) {
             />
           )}
         </div>
+
+        {!isUser && message.clarification && message.clarification.options.length > 0 && (
+          <ClarificationPicker threadId={threadId} message={message} />
+        )}
       </div>
 
       {isUser && (
@@ -65,3 +71,7 @@ function TypingIndicator() {
     </span>
   );
 }
+
+// Skip re-rendering a settled bubble when another message streams: ``patchMessage``
+// keeps unchanged messages by reference, so this blocks historical markdown re-parses.
+export default memo(MessageBubble);

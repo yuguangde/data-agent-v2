@@ -78,6 +78,18 @@ class SkillSelection(BaseModel):
         description="A single concise question to ask the user when needs_clarification "
         "is true; empty otherwise.",
     )
+    clarifying_options: list[str] = Field(
+        default_factory=list,
+        description="When the clarification is a finite choice, 2-6 short concrete "
+        "options the user can pick from (e.g. time ranges, metrics, dimensions). "
+        "Leave empty when the question needs a free-form answer. Never invent options "
+        "the request/context does not support.",
+    )
+    clarifying_multi: bool = Field(
+        default=False,
+        description="True when the user may select more than one of clarifying_options "
+        "(multi-select); false for single-select.",
+    )
     rewritten_task: str = Field(
         default="",
         description="If the request is an elliptical follow-up that depends on the "

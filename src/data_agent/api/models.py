@@ -44,6 +44,9 @@ class ThreadResponse(BaseModel):
     iterations: int = 0
     done: bool = False
     next: list[str] = Field(default_factory=list)
+    # Finite-choice clarification still awaiting an answer: ``{question, options, multi}``.
+    # Lets a reloading client re-render the option picker.
+    clarification: dict[str, Any] | None = None
     # Live run state so a reloaded client knows whether to reattach, and from
     # which event id to resume. Event ids are opaque strings (Redis uses
     # "<ms>-<seq>" ids; the in-process manager uses "<seq>").

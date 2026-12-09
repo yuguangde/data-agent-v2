@@ -24,6 +24,14 @@ export interface StepState {
   status: 'running' | 'done';
 }
 
+/** A finite-choice clarifying question: render an option picker for it. */
+export interface Clarification {
+  question: string;
+  options: string[];
+  /** true → multi-select (checkbox); false → single-select (radio). */
+  multi: boolean;
+}
+
 export interface Message {
   id: string;
   role: 'user' | 'assistant';
@@ -35,6 +43,8 @@ export interface Message {
   skills?: string[];
   steps?: StepState[];
   toolCalls?: ToolCall[];
+  /** Pending finite-choice clarification to render as an option picker. */
+  clarification?: Clarification;
   error?: string;
 }
 
@@ -70,6 +80,8 @@ export interface ThreadDetail {
   iterations: number;
   done: boolean;
   next: string[];
+  /** Pending finite-choice clarification, if the last turn was one. */
+  clarification?: Clarification | null;
   /** Live run state: running | done | error | cancelled | interrupted | null. */
   status?: string | null;
   /** Highest event id buffered server-side for this thread's current run. */

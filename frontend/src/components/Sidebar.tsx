@@ -7,6 +7,7 @@ import {
 import { Button, Layout, Tooltip, message } from 'antd';
 import { useEffect } from 'react';
 import type { MouseEvent } from 'react';
+import { useStore } from 'zustand';
 
 import { useChatStore } from '../store/useChatStore';
 
@@ -35,7 +36,17 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export default function Sidebar() {
-  const conversations = useChatStore((s) => s.conversations);
+  // Re-render only when the conversation ids or titles change. Streaming tokens
+  // mutate message content and `updatedAt` many times a second; without this the
+  // whole sidebar would re-render on every frame even though nothing visible changed.
+  const conversations = useStore(
+    useChatStore,
+    (s) => s.conversations,
+    (a, b) =>
+      a === b ||
+      (a.length === b.length &&
+        a.every((c, i) => c.threadId === b[i].threadId && c.title === b[i].title)),
+  );
   const activeThreadId = useChatStore((s) => s.activeThreadId);
   const newChat = useChatStore((s) => s.newChat);
   const selectChat = useChatStore((s) => s.selectChat);

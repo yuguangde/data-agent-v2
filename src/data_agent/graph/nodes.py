@@ -1,4 +1,4 @@
-"""Graph node implementations: select_skills / plan / execute / record / replan / finalize."""
+"""Graph node implementations: triage / plan / execute / record / replan / finalize."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from langchain_core.tools import BaseTool
 
 from ..deps import Deps
 from ..events import emit_event
-from ..tools.tool_catalog import VISUALIZATION
+from ..tools.tool_catalog import ANALYTICS, VISUALIZATION
 from . import prompts
 from .schemas import Plan, ReplanDecision, SkillSelection, Step, StepResult
 from .state import AgentState
@@ -63,6 +63,12 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
     chart_tools_meta = [
         {"name": e.name, "description": e.description}
         for e in deps.tool_catalog.by_family(VISUALIZATION)
+    ]
+    # On-demand analysis operators (e.g. contribution / attribution) advertised
+    # in the prompts so an attribution request loads the right tool on demand.
+    analytics_tools_meta = [
+        {"name": e.name, "description": e.description}
+        for e in deps.tool_catalog.by_family(ANALYTICS)
     ]
 
     async def _structured(llm: Any, schema: type, prompt: str, retries: int = 2) -> Any:
@@ -144,13 +150,15 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
                         names.append(name)
         return list(dict.fromkeys(names))
 
-    # ---------------------------------------------------------------- select_skills
-    async def select_skills(state: AgentState) -> dict[str, Any]:
+    # ---------------------------------------------------------------- triage
+    async def triage(state: AgentState) -> dict[str, Any]:
         task = state.get("task", "")
         forced = state.get("active_skills") or []
         # Default to the safer path (plan) if routing fails.
         mode = "complex"
         clarify_question = ""
+        clarify_options: list[str] = []
+        clarify_multi = False
         # Triage resolves an elliptical follow-up into a self-contained task; fall
         # back to the raw request when it does not rewrite.
         resolved_task = task
@@ -158,7 +166,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             decision: SkillSelection = await _structured(
                 deps.llm_planner,
                 SkillSelection,
-                prompts.select_skills_prompt(
+                prompts.triage_prompt(
                     task, prompts.summarize_history(state.get("messages") or [])
                 ),
             )
@@ -168,6 +176,10 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
                 resolved_task = rewritten
             if decision.needs_clarification:
                 clarify_question = (decision.clarifying_question or "").strip()
+                clarify_options = [
+                    opt.strip() for opt in (decision.clarifying_options or []) if opt.strip()
+                ]
+                clarify_multi = bool(decision.clarifying_multi)
         except Exception:  # noqa: BLE001 - triage is best-effort
             pass
         # Skills are no longer chosen here; the executor picks per step via use_skill.
@@ -181,7 +193,14 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             # An essential detail could not be inferred: ask the user and end the
             # turn (their reply re-enters on the same thread). The question is
             # written to ``messages`` so the next turn's context includes it.
+            # A finite-choice clarification also carries an option picker.
+            clarification = {
+                "question": clarify_question,
+                "options": clarify_options,
+                "multi": clarify_multi,
+            }
             emit_event({"event": "triage", "mode": "clarify"})
+            emit_event({"event": "clarification", **clarification})
             emit_event({"event": "final", "answer": clarify_question})
             return {
                 "active_skills": active,
@@ -195,6 +214,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
                 "messages": [AIMessage(content=clarify_question)],
                 "tool_call_count": 0,
                 "step_messages": removals,
+                "clarification": clarification,
             }
 
         if active:
@@ -206,6 +226,8 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             "mode": mode,
             "tool_call_count": 0,
             "step_messages": removals,
+            # Clear any picker left over from a previous clarification turn.
+            "clarification": None,
         }
         if mode == "simple":
             # No plan this turn — clear any plan left over from a previous turn.
@@ -281,6 +303,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             [t.name for t in tools],
             registry.catalog(),
             chart_tools_meta,
+            analytics_tools=analytics_tools_meta,
         )
         human = prompts.execute_user_prompt(step, prior)
 
@@ -352,6 +375,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
             registry.catalog(),
             chart_tools_meta,
             history=history,
+            analytics_tools=analytics_tools_meta,
         )
 
         messages = [SystemMessage(content=system), HumanMessage(content=task), *buffer]
@@ -524,7 +548,7 @@ def build_nodes(deps: Deps) -> dict[str, Any]:
         return {"final_answer": final, "done": True, "messages": [message]}
 
     return {
-        "select_skills": select_skills,
+        "triage": triage,
         "plan": plan,
         "execute": execute,
         "direct": direct,

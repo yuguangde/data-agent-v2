@@ -8,7 +8,7 @@ CSV), and replans until the question is answered.
 ## Architecture
 
 ```
-START → select_skills → plan → execute ──(tool_calls)→ executor_tools → execute
+START → triage → plan → execute ──(tool_calls)→ executor_tools → execute
                                    └──(no tool_calls)→ record_step → replan
 replan ──(continue)→ execute
 replan ──(finish)──→ finalize → END

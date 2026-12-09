@@ -12,7 +12,7 @@ Reducer notes:
 from __future__ import annotations
 
 import operator
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
@@ -43,3 +43,8 @@ class AgentState(TypedDict, total=False):
     iteration: int
     done: bool
     final_answer: str | None
+
+    # Present only on a clarification turn that asked a finite-choice question:
+    # ``{question, options, multi}``. Lets the client render an option picker and
+    # lets a reload/reconnect recover it. Cleared (None) on every non-clarify turn.
+    clarification: dict[str, Any] | None

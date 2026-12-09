@@ -49,6 +49,26 @@ def _render_chart_guidance(chart_tools: list[dict[str, str]] | None) -> str:
     )
 
 
+def _render_analytics_guidance(analytics_tools: list[dict[str, str]] | None) -> str:
+    """A conditional instruction to run attribution via the lazy contribution tool.
+
+    Without a hint the model rarely thinks to ``search_tools`` for attribution;
+    it would just report the change. Point it at the on-demand operator so a
+    "why did it change / who contributed" question loads it and uses it.
+    """
+    if not analytics_tools:
+        return ""
+    names = ", ".join(t["name"] for t in analytics_tools)
+    return (
+        "Attribution (归因分析): when the user asks why a metric changed, or which "
+        "dimension/factor contributed most (归因、为什么变化、谁贡献最大、异动拆解), call "
+        f"`search_tools` with a 归因/贡献度 keyword, `load_tools` for `{names}`, query the "
+        "current and previous-period values with `run_sql`, then pass those values to the "
+        "tool as JSON (additive/multiplicative: {label,cur,prev}; ratio: "
+        "{label,curNum,prevNum,curDen,prevDen})."
+    )
+
+
 def summarize_history(messages: list, max_chars: int = 2000) -> str:
     """Render the prior conversation (excluding the current request) for triage."""
     if not messages:
@@ -86,7 +106,7 @@ def _render_recent_history(history: str) -> str:
     )
 
 
-def select_skills_prompt(task: str, history: str = "") -> str:
+def triage_prompt(task: str, history: str = "") -> str:
     parts = [
         "You are triaging a data-analysis request. Do three things:\n"
         "1. Judge the request's complexity. Use 'simple' when it can be answered "
@@ -98,7 +118,11 @@ def select_skills_prompt(task: str, history: str = "") -> str:
         "granularity, etc.) from the conversation history or a sensible default. Set "
         "needs_clarification=true ONLY when a missing detail is essential, cannot be "
         "inferred, and would materially change the result; then put a single concise "
-        "question in clarifying_question. Otherwise leave it false and proceed.\n"
+        "question in clarifying_question. Otherwise leave it false and proceed. When the "
+        "missing detail is a finite choice, also fill clarifying_options with 2-6 short, "
+        "concrete options and set clarifying_multi (true if multiple choices are valid, "
+        "false if exactly one); otherwise leave clarifying_options empty so the user can "
+        "answer freely. Never invent options the request or context does not support.\n"
         "3. Rewrite the request into a fully self-contained task in rewritten_task. When "
         "the request is an elliptical follow-up that only makes sense with the "
         "conversation (references like 'that', 'then', 'what about X', or a bare metric "
@@ -134,6 +158,7 @@ def direct_system_prompt(
     catalog: list[dict[str, str]] | None = None,
     chart_tools: list[dict[str, str]] | None = None,
     history: str = "",
+    analytics_tools: list[dict[str, str]] | None = None,
 ) -> str:
     tools = ", ".join(tool_names) if tool_names else "(none)"
     parts = [
@@ -158,6 +183,9 @@ def direct_system_prompt(
     chart_guidance = _render_chart_guidance(chart_tools)
     if chart_guidance:
         parts.append(chart_guidance)
+    analytics_guidance = _render_analytics_guidance(analytics_tools)
+    if analytics_guidance:
+        parts.append(analytics_guidance)
     history_block = _render_recent_history(history)
     if history_block:
         parts.append(history_block)
@@ -173,6 +201,7 @@ def execute_system_prompt(
     tool_names: list[str],
     catalog: list[dict[str, str]] | None = None,
     chart_tools: list[dict[str, str]] | None = None,
+    analytics_tools: list[dict[str, str]] | None = None,
 ) -> str:
     tools = ", ".join(tool_names) if tool_names else "(none)"
     parts = [
@@ -197,6 +226,9 @@ def execute_system_prompt(
     chart_guidance = _render_chart_guidance(chart_tools)
     if chart_guidance:
         parts.append(chart_guidance)
+    analytics_guidance = _render_analytics_guidance(analytics_tools)
+    if analytics_guidance:
+        parts.append(analytics_guidance)
     parts.append(f"Database schema:\n{schema}")
     if skill_context:
         parts.append("Skill instructions:\n" + skill_context)

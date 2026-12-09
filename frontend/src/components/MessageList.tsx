@@ -3,12 +3,15 @@ import {
   CheckSquareOutlined,
   FileTextOutlined,
 } from '@ant-design/icons';
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 import type { Conversation } from '../api/types';
 import { useChatStore } from '../store/useChatStore';
 import BrandMark from './BrandMark';
 import MessageBubble from './MessageBubble';
+
+/** Distance (px) from the bottom still considered "pinned to the newest message". */
+const STICK_THRESHOLD = 80;
 
 const EXAMPLES = [
   {
@@ -30,14 +33,30 @@ const EXAMPLES = [
 
 export default function MessageList({ conversation }: { conversation?: Conversation }) {
   const send = useChatStore((s) => s.send);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  // Whether the view is pinned to the bottom; updated on user scroll.
+  const stick = useRef(true);
   const messages = conversation?.messages ?? [];
+  const threadId = conversation?.threadId;
 
-  useEffect(() => {
-    if (messages.length > 0) {
-      bottomRef.current?.scrollIntoView();
-    }
+  // Re-pin to the bottom when switching conversations.
+  useLayoutEffect(() => {
+    stick.current = true;
+  }, [threadId]);
+
+  // Keep the newest content in view while tokens stream in, but never yank the
+  // user down if they've scrolled up. Setting scrollTop directly (instead of
+  // scrollIntoView every frame) avoids a forced layout on each token.
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
   });
+
+  const onScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD;
+  };
 
   if (!conversation) {
     return (
@@ -70,11 +89,10 @@ export default function MessageList({ conversation }: { conversation?: Conversat
   }
 
   return (
-    <div className="message-list">
+    <div className="message-list" ref={listRef} onScroll={onScroll}>
       {messages.map((m) => (
-        <MessageBubble key={m.id} message={m} />
+        <MessageBubble key={m.id} message={m} threadId={conversation.threadId} />
       ))}
-      <div ref={bottomRef} />
     </div>
   );
 }

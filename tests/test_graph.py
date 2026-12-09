@@ -149,6 +149,8 @@ async def test_single_step_finishes(build_test_graph):
     assert values["active_skills"] == []
     assert len(values["step_results"]) == 1
     assert values["iteration"] == 1
+    # A non-clarify turn clears any picker left over from a previous turn.
+    assert values.get("clarification") is None
 
 
 async def test_replan_continue_adds_a_step(build_test_graph):
@@ -439,6 +441,37 @@ async def test_clarification_asks_and_ends_turn(build_test_graph):
     # The question is persisted to the conversation so the next turn sees it.
     assert values["messages"][-1].content == question
     assert values["messages"][-1].type == "ai"
+
+
+async def test_clarification_with_options(build_test_graph):
+    question = "Which time range should I use for revenue?"
+    # Options are stripped and blanks dropped before being exposed to the client.
+    raw_options = ["过去7天", "  过去30天 ", ""]
+    planner = FakeLLM(
+        structured={
+            "SkillSelection": SkillSelection(
+                complexity="complex",
+                needs_clarification=True,
+                clarifying_question=question,
+                clarifying_options=raw_options,
+                clarifying_multi=False,
+                reason="missing time range",
+            ),
+        }
+    )
+    executor = FakeLLM(chat=[AIMessage(content="should not be called")])
+    graph, deps = build_test_graph(planner, executor)
+
+    values = await _run(graph, task="what was revenue?")
+
+    assert values["clarification"] == {
+        "question": question,
+        "options": ["过去7天", "过去30天"],
+        "multi": False,
+    }
+    assert values["mode"] == "clarify"
+    assert values["done"] is True
+    assert executor.chat_idx == 0
 
 
 async def test_skill_selection_prompt_includes_history(build_test_graph):

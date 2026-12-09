@@ -9,6 +9,7 @@ import {
   streamAgent,
 } from '../api/client';
 import type {
+  Clarification,
   Conversation,
   ConversationSummary,
   Message,
@@ -68,6 +69,18 @@ function stepsFromDetail(raw: unknown[]): StepState[] {
     }));
 }
 
+/** Coerce a server ``clarification`` payload into the frontend shape (or drop it). */
+function clarificationFrom(raw: unknown): Clarification | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const c = raw as { question?: unknown; options?: unknown; multi?: unknown };
+  if (!Array.isArray(c.options)) return undefined;
+  return {
+    question: String(c.question ?? ''),
+    options: c.options.map((o) => String(o)),
+    multi: Boolean(c.multi),
+  };
+}
+
 function patchMessage(
   conversations: Conversation[],
   threadId: string,
@@ -114,6 +127,8 @@ function writeActiveThread(id: string | null): void {
 const RESUME_KEY = 'data-agent.resume';
 /** Throttle writes: cursor+message are saved as a pair, so skipped frames replay. */
 const RESUME_PERSIST_MS = 400;
+/** Repaint cadence for streamed tokens (ms) — coalesces token bursts into frames. */
+const STREAM_FLUSH_MS = 40;
 
 interface ResumeSnapshot {
   assistantId: string;
@@ -182,19 +197,17 @@ interface ChatState {
   /** Delete a thread on the server, removing it locally (with rollback on failure). */
   deleteChat: (id: string) => Promise<void>;
   send: (content: string) => Promise<void>;
+  /**
+   * Answer a finite-choice clarification: hide the picker on ``messageId`` and
+   * post ``text`` as the next user turn on the same ``threadId``.
+   */
+  answerClarification: (threadId: string, messageId: string, text: string) => Promise<void>;
   stop: () => void;
   /** Clear all in-memory chat state (e.g. on logout). */
   reset: () => void;
 }
 
 export const useChatStore = create<ChatState>((set, get) => {
-  const patcher =
-    (threadId: string, assistantId: string) =>
-    (fn: (m: Message) => Message) =>
-      set((state) => ({
-        conversations: patchMessage(state.conversations, threadId, assistantId, fn),
-      }));
-
   /** Consume one event stream into an assistant message, then refresh the index. */
   const pump = async (
     threadId: string,
@@ -202,44 +215,92 @@ export const useChatStore = create<ChatState>((set, get) => {
     events: AsyncGenerator<SSEEvent>,
     controller: AbortController,
   ): Promise<void> => {
-    const apply = patcher(threadId, assistantId);
-    /** The live assistant bubble, read back after an event is applied. */
+    /** The live assistant bubble, read back before each repaint. */
     const bubble = (): Message | undefined =>
       get()
         .conversations.find((c) => c.threadId === threadId)
         ?.messages.find((m) => m.id === assistantId);
+    /** Replace the assistant bubble in a single store update. */
+    const paint = (next: Message): void =>
+      set((state) => ({
+        conversations: patchMessage(state.conversations, threadId, assistantId, () => next),
+      }));
+
     let cursor = '0';
     let lastPersist = 0;
     let errored = false;
+    let closed = false;
+    let pending: SSEEvent[] = [];
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    /** Fold buffered events onto the live bubble and repaint once.
+     *
+     * Tokens arrive one per model chunk; repainting per token re-parses the whole
+     * markdown answer every time (O(n²) over the run). Instead we buffer and
+     * flush on a ~{@link STREAM_FLUSH_MS} cadence, capping re-renders to ~25/s.
+     */
+    const flush = (persist: boolean): void => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (pending.length === 0) return;
+      const batch = pending;
+      pending = [];
+      const current = bubble();
+      if (!current) return;
+      let next = current;
+      for (const evt of batch) next = applyEvent(next, evt);
+      paint(next);
+      // Persist the bubble + its cursor as a pair (throttled). Frames skipped by
+      // the throttle replay from the cursor on the next resume.
+      if (persist && cursor) {
+        const now = Date.now();
+        if (now - lastPersist >= RESUME_PERSIST_MS) {
+          writeResume(threadId, { assistantId, lastEventId: cursor, message: next });
+          lastPersist = now;
+        }
+      }
+    };
+
+    const schedule = (): void => {
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        flush(true);
+      }, STREAM_FLUSH_MS);
+    };
+
     try {
       for await (const evt of events) {
         if (evt.event === 'error') errored = true;
-        applyEvent(evt, apply);
         if (evt.id) cursor = evt.id;
+        pending.push(evt);
         if (evt.event === 'end' || evt.event === 'error') {
-          // The run is over — nothing to resume if the tab reloads now.
+          // Terminal frame: render everything buffered, then stop resuming.
+          flush(false);
           clearResume(threadId);
-        } else if (evt.id) {
-          // Persist the bubble + its cursor as a pair (throttled). Frames
-          // skipped by the throttle replay from the cursor on resume.
-          const now = Date.now();
-          if (now - lastPersist >= RESUME_PERSIST_MS) {
-            const msg = bubble();
-            if (msg) {
-              writeResume(threadId, { assistantId, lastEventId: cursor, message: msg });
-              lastPersist = now;
-            }
-          }
+          closed = true;
+          break;
         }
+        schedule();
       }
-      if (!errored) apply(finishPlan);
+      // Apply any trailing frames if the stream ended without a terminal event.
+      if (pending.length > 0) flush(false);
+      if (!errored && !closed) {
+        const current = bubble();
+        if (current) paint(finishPlan(current));
+      }
     } catch (err) {
+      flush(false);
       errored = true;
       if (!controller.signal.aborted) {
         const message = err instanceof Error ? err.message : String(err);
-        apply((m) => ({ ...m, status: 'error', error: message }));
+        const current = bubble();
+        if (current) paint({ ...current, status: 'error', error: message });
       }
     } finally {
+      if (timer !== null) clearTimeout(timer);
       set({ streaming: false, abortController: null });
       // Sync titles/ordering with the server-side index.
       void get().loadConversations().catch(() => {});
@@ -313,6 +374,17 @@ export const useChatStore = create<ChatState>((set, get) => {
               skills: skills.length > 0 ? skills : undefined,
               planStatus: 'completed',
             };
+            break;
+          }
+        }
+
+        // A finite-choice clarification still awaiting an answer: reattach the
+        // picker to the last assistant bubble so it survives a reload.
+        const clarification = clarificationFrom(detail.clarification);
+        if (clarification) {
+          for (let i = messages.length - 1; i >= 0; i--) {
+            if (messages[i].role !== 'assistant') continue;
+            messages[i] = { ...messages[i], clarification };
             break;
           }
         }
@@ -449,6 +521,24 @@ export const useChatStore = create<ChatState>((set, get) => {
         controller,
       );
     },
+
+    answerClarification: async (threadId, messageId, text) => {
+      // Never stack a new run on top of an in-flight one.
+      if (get().streaming) return;
+      // Hide the picker immediately by clearing it from its bubble.
+      set((state) => ({
+        conversations: patchMessage(state.conversations, threadId, messageId, (m) => ({
+          ...m,
+          clarification: undefined,
+        })),
+      }));
+      // Continue on the thread the picker belongs to, even if focus moved away.
+      if (get().activeThreadId !== threadId) {
+        writeActiveThread(threadId);
+        set({ activeThreadId: threadId });
+      }
+      await get().send(text);
+    },
   };
 });
 
@@ -464,40 +554,38 @@ function finishPlan(m: Message): Message {
   };
 }
 
-function applyEvent(evt: SSEEvent, apply: (fn: (m: Message) => Message) => void): void {
+/**
+ * Pure reducer: fold one SSE event into a message and return the new message.
+ * Pure (rather than mutating via a setter) so ``pump`` can apply a *batch* of
+ * buffered events in one store update.
+ */
+function applyEvent(m: Message, evt: SSEEvent): Message {
   const d = evt.data ?? {};
 
   switch (evt.event) {
     case 'skill_loaded':
-      apply((m) => ({ ...m, skills: (d.skills as string[]) ?? [] }));
-      break;
+      return { ...m, skills: (d.skills as string[]) ?? [] };
     case 'plan':
-      apply((m) => ({ ...m, plan: (d.steps as PlanStep[]) ?? [] }));
-      break;
-    case 'step_started':
-      apply((m) => {
-        const step: StepState = {
-          step_id: d.step_id as number,
-          description: d.description as string,
-          output: '',
-          status: 'running',
-        };
-        return { ...m, steps: [...(m.steps ?? []), step] };
-      });
-      break;
-    case 'token':
-      apply((m) => {
-        const steps = [...(m.steps ?? [])];
-        const last = steps[steps.length - 1];
-        if (last) {
-          steps[steps.length - 1] = { ...last, output: `${last.output ?? ''}${d.text ?? ''}` };
-        }
-        return { ...m, steps };
-      });
-      break;
+      return { ...m, plan: (d.steps as PlanStep[]) ?? [] };
+    case 'step_started': {
+      const step: StepState = {
+        step_id: d.step_id as number,
+        description: d.description as string,
+        output: '',
+        status: 'running',
+      };
+      return { ...m, steps: [...(m.steps ?? []), step] };
+    }
+    case 'token': {
+      const steps = [...(m.steps ?? [])];
+      const last = steps[steps.length - 1];
+      if (last) {
+        steps[steps.length - 1] = { ...last, output: `${last.output ?? ''}${d.text ?? ''}` };
+      }
+      return { ...m, steps };
+    }
     case 'answer_token':
-      apply((m) => ({ ...m, content: `${m.content}${d.text ?? ''}` }));
-      break;
+      return { ...m, content: `${m.content}${d.text ?? ''}` };
     case 'tool_call': {
       const calls: ToolCall[] = (d.calls ?? []).map((c: ToolCall) => ({
         id: c.id,
@@ -505,77 +593,72 @@ function applyEvent(evt: SSEEvent, apply: (fn: (m: Message) => Message) => void)
         args: c.args ?? {},
         status: 'running',
       }));
-      apply((m) => ({ ...m, toolCalls: [...(m.toolCalls ?? []), ...calls] }));
-      break;
+      return { ...m, toolCalls: [...(m.toolCalls ?? []), ...calls] };
     }
-    case 'tool_result':
-      apply((m) => {
-        const toolCalls = (m.toolCalls ?? []).map((t) => {
-          const byId = Boolean(d.tool_call_id && t.id === d.tool_call_id);
-          const byName = !d.tool_call_id && t.status === 'running' && t.name === d.name;
-          return byId || byName ? { ...t, result: d.content as string, status: 'done' as const } : t;
-        });
-        return { ...m, toolCalls };
+    case 'tool_result': {
+      const toolCalls = (m.toolCalls ?? []).map((t) => {
+        const byId = Boolean(d.tool_call_id && t.id === d.tool_call_id);
+        const byName = !d.tool_call_id && t.status === 'running' && t.name === d.name;
+        return byId || byName ? { ...t, result: d.content as string, status: 'done' as const } : t;
       });
-      break;
-    case 'step_done':
-      apply((m) => {
-        const steps = (m.steps ?? []).map((s) =>
-          s.step_id === d.step_id
-            ? {
-                ...s,
-                output: (d.output as string) ?? s.output,
-                ok: d.ok as boolean,
-                tools_used: (d.tools_used as string[]) ?? [],
-                status: 'done' as const,
-              }
-            : s,
-        );
-        return { ...m, steps };
-      });
-      break;
+      return { ...m, toolCalls };
+    }
+    case 'step_done': {
+      const steps = (m.steps ?? []).map((s) =>
+        s.step_id === d.step_id
+          ? {
+              ...s,
+              output: (d.output as string) ?? s.output,
+              ok: d.ok as boolean,
+              tools_used: (d.tools_used as string[]) ?? [],
+              status: 'done' as const,
+            }
+          : s,
+      );
+      return { ...m, steps };
+    }
+    case 'clarification':
+      // A finite-choice clarification prompt → render an option picker.
+      return { ...m, clarification: clarificationFrom(d) };
     case 'final':
       // Keep the streamed text if we already have it; otherwise fall back to
       // the full answer (e.g. the model didn't stream any tokens).
-      apply((m) => ({ ...m, content: m.content || ((d.answer as string) ?? '') }));
-      break;
+      return { ...m, content: m.content || ((d.answer as string) ?? '') };
     case 'plan_completed':
       // All plan steps executed (the answer may still be streaming in).
-      apply((m) => ({
+      return {
         ...m,
         planStatus: 'completed',
         steps: (m.steps ?? []).map((s) =>
           s.status === 'running' ? { ...s, status: 'done' as const } : s,
         ),
-      }));
-      break;
-    case 'end':
-      apply((m) => {
-        // A run that finished while we were (re)connecting may only send this
-        // terminal summary, so hydrate plan/steps/skills when nothing streamed.
-        const fallbackPlan = planFromDetail(d.plan);
-        const fallbackSteps = stepsFromDetail(Array.isArray(d.steps) ? d.steps : []);
-        return {
-          ...finishPlan(m),
-          content: m.content || (d.answer as string) || '',
-          plan: m.plan && m.plan.length > 0 ? m.plan : fallbackPlan.length ? fallbackPlan : undefined,
-          steps:
-            m.steps && m.steps.length > 0 ? m.steps : fallbackSteps.length ? fallbackSteps : undefined,
-          skills:
-            m.skills && m.skills.length > 0
-              ? m.skills
-              : ((d.active_skills as string[]) ?? m.skills),
-        };
-      });
-      break;
+      };
+    case 'end': {
+      // A run that finished while we were (re)connecting may only send this
+      // terminal summary, so hydrate plan/steps/skills when nothing streamed.
+      const fallbackPlan = planFromDetail(d.plan);
+      const fallbackSteps = stepsFromDetail(Array.isArray(d.steps) ? d.steps : []);
+      return {
+        ...finishPlan(m),
+        content: m.content || (d.answer as string) || '',
+        plan: m.plan && m.plan.length > 0 ? m.plan : fallbackPlan.length ? fallbackPlan : undefined,
+        steps:
+          m.steps && m.steps.length > 0 ? m.steps : fallbackSteps.length ? fallbackSteps : undefined,
+        skills:
+          m.skills && m.skills.length > 0
+            ? m.skills
+            : ((d.active_skills as string[]) ?? m.skills),
+        // Recover the picker when reconnect only yields the terminal summary.
+        clarification: m.clarification ?? clarificationFrom(d.clarification),
+      };
+    }
     case 'error':
-      apply((m) => ({
+      return {
         ...m,
         status: 'error' as const,
         error: (d.message as string) ?? '未知错误',
-      }));
-      break;
+      };
     default:
-      break;
+      return m;
   }
 }

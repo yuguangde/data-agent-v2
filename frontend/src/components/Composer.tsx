@@ -1,10 +1,10 @@
 import { SendOutlined, StopFilled } from '@ant-design/icons';
 import { Button, Input, Tooltip } from 'antd';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 
 import { useChatStore } from '../store/useChatStore';
 
-export default function Composer() {
+function Composer() {
   const [value, setValue] = useState('');
   const streaming = useChatStore((s) => s.streaming);
   const send = useChatStore((s) => s.send);
@@ -64,3 +64,7 @@ export default function Composer() {
     </div>
   );
 }
+
+// The composer only depends on `streaming`, so memo keeps it from re-rendering
+// on every streaming repaint of the chat area (avoids input lag while typing).
+export default memo(Composer);

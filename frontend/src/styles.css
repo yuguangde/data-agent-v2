@@ -385,7 +385,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 22px;
-  scroll-behavior: smooth;
+  /* No smooth scrolling: the view is pinned via scrollTop each frame while
+     streaming, and smooth animation would fight that and cause jank. */
 }
 
 /* ---------- welcome / hero ---------- */
@@ -663,6 +664,41 @@ body {
   background: var(--surface-2);
   font-weight: 600;
   color: var(--ink);
+}
+
+/* ---------- clarification picker ---------- */
+.clarify-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.clarify-options .ant-checkbox-group,
+.clarify-options .ant-radio-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.clarify-options .ant-radio-wrapper,
+.clarify-options .ant-checkbox-wrapper {
+  margin-inline-start: 0;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.clarify-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.clarify-actions .ant-btn {
+  border-radius: 9px;
+  font-weight: 500;
 }
 
 /* ---------- process panel (agent trace) ---------- */

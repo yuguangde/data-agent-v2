@@ -22,6 +22,8 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 
 # Family tag for externally supplied visualization tools (the AntV chart MCP).
 VISUALIZATION = "visualization"
+# Family tag for built-in analysis operators (e.g. the contribution / attribution tool).
+ANALYTICS = "analytics"
 
 
 def _tokens(text: str) -> list[str]:
@@ -135,6 +137,7 @@ def build_load_tools_tool(catalog: ToolCatalog) -> BaseTool:
 
 
 __all__ = [
+    "ANALYTICS",
     "VISUALIZATION",
     "ToolCatalog",
     "ToolEntry",

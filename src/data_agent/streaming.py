@@ -70,6 +70,7 @@ def state_summary(values: dict[str, Any]) -> dict[str, Any]:
         "active_skills": values.get("active_skills") or [],
         "iterations": values.get("iteration", 0),
         "done": bool(values.get("done")),
+        "clarification": values.get("clarification"),
     }
 
 

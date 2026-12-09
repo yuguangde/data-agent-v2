@@ -8,7 +8,7 @@ from langgraph.graph import END
 from .state import AgentState
 
 
-def route_after_select(state: AgentState) -> str:
+def route_after_triage(state: AgentState) -> str:
     """Return ``END`` to ask a clarifying question, ``"direct"`` for simple requests,
     else ``"plan"`` for multi-step ones."""
     if state.get("mode") == "clarify":

@@ -233,6 +233,7 @@ async def get_thread(
         iterations=summary["iterations"],
         done=summary["done"],
         next=list(snapshot.next),
+        clarification=summary.get("clarification"),
         status=status,
         last_event_id=last_event_id,
     )
