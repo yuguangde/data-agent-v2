@@ -32,18 +32,19 @@ def _render_chart_guidance(chart_tools: list[dict[str, str]] | None) -> str:
 
     Without this the model has only SQL/pandas in view and tends to answer a
     "draw a trend chart" request with a markdown table. The tools are lazy, so
-    list their exact names and tell the model to ``load_tools`` then call.
+    tell the model to discover one with ``search_tools`` then ``load_tools``.
+    Kept short (no full tool list) to save prompt tokens; ``search_tools`` ranks
+    the matching ``generate_*_chart`` tool.
     """
     if not chart_tools:
         return ""
-    names = ", ".join(c["name"] for c in chart_tools)
     return (
-        "Visualization tools are available on demand and render a chart, returning an "
-        "image URL. When — and only when — the user asks for a chart, plot, trend line "
-        "or any visual (图表、趋势图、折线图、柱状图、饼图、可视化、画一张图), do NOT answer "
-        "with just a table: call `load_tools([...])` with the best-matching tool from "
-        f"[{names}], then on your next turn call that `generate_*_chart` tool with the "
-        "data and include the returned URL in your answer as a markdown image, e.g. "
+        "Visualization: when — and only when — the user asks for a chart, plot, trend "
+        "line or any visual (图表、趋势图、折线图、柱状图、饼图、可视化、画一张图), do NOT "
+        "answer with just a table. First call `search_tools` with a chart keyword "
+        "(e.g. 趋势图 / 折线图 / 柱状图 / 饼图 / chart), then `load_tools([...])` for the "
+        "best-matching `generate_*_chart` tool, and on your next turn call it with the "
+        "data. Include the returned URL in your answer as a markdown image: "
         "`![图表](URL)`."
     )
 

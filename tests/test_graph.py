@@ -358,8 +358,9 @@ async def test_direct_prompt_advertises_chart_tools(build_test_graph):
 
     system = executor.seen_messages[0][0]
     assert system.type == "system"
-    # The chart capability and the exact tool name reach the model up front.
-    assert "generate_bar_chart" in system.content
+    # The chart capability reaches the model up front via search_tools → load_tools
+    # (no full tool list is embedded, to save prompt tokens).
+    assert "search_tools" in system.content
     assert "load_tools" in system.content
     assert "趋势图" in system.content
 
