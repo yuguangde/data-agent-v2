@@ -2,7 +2,7 @@
 
 A skill is uploaded as a ``.zip`` (a folder with ``SKILL.md``) or a single
 ``.md`` manifest. The original file is stored in MinIO and its metadata row in
-MySQL. Must be included **before** ``routes_skills`` so that ``/skills/managed``
+PostgreSQL. Must be included **before** ``routes_skills`` so that ``/skills/managed``
 is not captured by ``/skills/{name}``.
 """
 
@@ -32,7 +32,7 @@ def _store(request: Request) -> SkillStore:
     if store is None:
         raise HTTPException(
             status_code=503,
-            detail="skill store unavailable: MySQL/MinIO not reachable",
+            detail="skill store unavailable: PostgreSQL/MinIO not reachable",
         )
     return store
 
@@ -75,7 +75,7 @@ async def sync_skills(request: Request) -> dict:
     if getattr(request.app.state, "sync_service", None) is None:
         raise HTTPException(
             status_code=503,
-            detail="skill store unavailable: MySQL/MinIO not reachable",
+            detail="skill store unavailable: PostgreSQL/MinIO not reachable",
         )
     from ..skill_runtime import sync_and_apply
 

@@ -1,4 +1,4 @@
-"""Checkpointer factory: the memory backend short-circuits without MySQL."""
+"""Checkpointer factory: the memory backend short-circuits without PostgreSQL."""
 
 from __future__ import annotations
 

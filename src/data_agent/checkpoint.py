@@ -1,10 +1,10 @@
 """LangGraph checkpointer factory.
 
-Conversation checkpoints are persisted in MySQL — the same instance the skill
-store uses — so threads survive restarts and can be served by any worker. The
-async saver reads the running event loop at construction time, so it must be
+Conversation checkpoints are persisted in PostgreSQL — the same instance the
+skill store uses — so threads survive restarts and can be served by any worker.
+The async saver reads the running event loop at construction time, so it must be
 built inside the lifespan coroutine; the caller passes an ``AsyncExitStack`` so
-the underlying aiomysql connection is closed on shutdown. If MySQL is
+the underlying psycopg connection pool is closed on shutdown. If PostgreSQL is
 unreachable we degrade to an in-memory saver rather than failing to start.
 """
 
@@ -28,44 +28,38 @@ def _memory_saver() -> Any:
 
 async def build_checkpointer(settings: Settings, exit_stack: AsyncExitStack) -> Any:
     """Return the configured checkpointer, falling back to memory on failure."""
-    if settings.checkpoint_backend != "mysql":
+    if settings.checkpoint_backend != "postgres":
         return _memory_saver()
 
-    import aiomysql
-    from langgraph.checkpoint.mysql.aio import AIOMySQLSaver
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from psycopg.conninfo import make_conninfo
 
     try:
-        conn = await aiomysql.connect(
-            host=settings.mysql_host,
-            port=settings.mysql_port,
-            user=settings.mysql_user,
-            password=settings.mysql_password,
-            db=settings.mysql_database,
-            charset="utf8mb4",
-            autocommit=True,
-            connect_timeout=5,
+        conninfo = make_conninfo(
+            host=settings.postgres_host,
+            port=settings.postgres_port,
+            user=settings.postgres_user,
+            password=settings.postgres_password,
+            dbname=settings.postgres_database,
         )
-        exit_stack.push_async_callback(conn.ensure_closed)
-        # The tables are created with the database default (utf8mb4_general_ci),
-        # but MySQL 8's utf8mb4 charset default is utf8mb4_0900_ai_ci. The saver
-        # builds a JSON_TABLE declaring `CHARACTER SET utf8mb4` with no COLLATE,
-        # so that column would otherwise be 0900_ai_ci and joining it against
-        # checkpoint_blobs.channel (general_ci) raises "Illegal mix of
-        # collations". Pin both the connection and the unqualified-utf8mb4
-        # default to general_ci so every comparison agrees.
-        async with conn.cursor() as cur:
-            await cur.execute("SET NAMES utf8mb4 COLLATE utf8mb4_general_ci")
-            await cur.execute("SET default_collation_for_utf8mb4 = utf8mb4_general_ci")
-        saver = AIOMySQLSaver(conn=conn, serde=make_checkpoint_serde())
+        # The context manager yields a ready saver (it manages autocommit /
+        # prepare_threshold internally) and closes the pool on exit. Pass the
+        # app serde so our Pydantic state models still round-trip through msgpack.
+        cm = AsyncPostgresSaver.from_conn_string(
+            conninfo, serde=make_checkpoint_serde()
+        )
+        saver = await exit_stack.enter_async_context(cm)
         await saver.setup()
     except Exception as exc:  # noqa: BLE001 - keep the agent usable
         logger.warning(
-            "mysql checkpointer unavailable (%s); using in-memory checkpointer", exc
+            "postgres checkpointer unavailable (%s); using in-memory checkpointer", exc
         )
         return _memory_saver()
 
     logger.info(
-        "checkpointer: mysql host=%s db=%s", settings.mysql_host, settings.mysql_database
+        "checkpointer: postgres host=%s db=%s",
+        settings.postgres_host,
+        settings.postgres_database,
     )
     return saver
 

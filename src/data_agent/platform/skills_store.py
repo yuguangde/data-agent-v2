@@ -3,7 +3,7 @@
 A skill is uploaded as either a ``.zip`` archive containing a ``SKILL.md`` (the
 folder's manifest/instructions and optionally bundled tools/resources) or a
 standalone ``.md`` manifest. The original bytes are persisted to MinIO and the
-metadata row to MySQL. Validation here is deliberately conservative: we only
+metadata row to PostgreSQL. Validation here is deliberately conservative: we only
 *read* the manifest — uploaded Python entrypoints are never imported.
 """
 

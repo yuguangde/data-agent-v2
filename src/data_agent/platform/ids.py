@@ -1,7 +1,7 @@
 """Generate 64-bit, time-ordered identifiers for the ``bigint`` primary key.
 
 A compact Snowflake-style generator: ``timestamp | worker | sequence``. The
-result is a positive integer below ``2**63`` so it fits MySQL ``BIGINT``.
+result is a positive integer below ``2**63`` so it fits a ``BIGINT`` column.
 """
 
 from __future__ import annotations

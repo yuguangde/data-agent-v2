@@ -169,7 +169,7 @@ export default function SkillsPage() {
               技能库
             </Title>
             <span className="skills-sub">
-              上传与管理技能。原始文件存于 MinIO，元数据存于 MySQL。
+              上传与管理技能。原始文件存于 MinIO，元数据存于 PostgreSQL。
             </span>
             <div className="skills-stats">
               <span className="stat-chip">

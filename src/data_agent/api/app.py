@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     settings = get_settings()
 
-    # Platform skill store (metadata in MySQL, original files in MinIO). Treat
+    # Platform skill store (metadata in PostgreSQL, original files in MinIO). Treat
     # it as best-effort: the agent still works if these services are down.
     skill_store = None
     sync_service = None
@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
         skill_catalog = result.catalog if result.managed else None
         logger.info(
             "skill store ready: db=%s bucket=%s managed=%s skills=%s",
-            settings.mysql_database,
+            settings.postgres_database,
             settings.minio_bucket,
             result.managed,
             sorted(skill_catalog) if skill_catalog is not None else "(disk discovery)",

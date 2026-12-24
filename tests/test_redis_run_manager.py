@@ -64,7 +64,7 @@ class _GatedExecutor:
 
 @pytest.fixture
 def redis_env(monkeypatch):
-    """Managers wired to a shared in-memory FakeServer; MySQL is stubbed out."""
+    """Managers wired to a shared in-memory FakeServer; PostgreSQL is stubbed out."""
     monkeypatch.setattr(rrm, "upsert_run", lambda *a, **k: None)
     monkeypatch.setattr(rrm, "get_run_row", lambda *a, **k: None)
     # Keep the blocking-read timeout short so tailing tests finish quickly.
@@ -218,8 +218,10 @@ async def _drain(agen):
     return [frame async for frame in agen]
 
 
-async def test_redis_manager_status_falls_back_to_mysql(build_test_graph, redis_env, monkeypatch):
-    """When the Redis keys have expired, durable status comes from MySQL."""
+async def test_redis_manager_status_falls_back_to_postgres(
+    build_test_graph, redis_env, monkeypatch
+):
+    """When the Redis keys have expired, durable status comes from PostgreSQL."""
     row = types.SimpleNamespace(status="done", last_event_id="1700000000000-0")
     monkeypatch.setattr(rrm, "get_run_row", lambda *a, **k: row)
 

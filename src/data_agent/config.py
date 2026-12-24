@@ -62,12 +62,12 @@ class Settings(BaseSettings):
     # Comma-separated tool names to hide from the model, e.g. generate_spreadsheet.
     chart_mcp_disabled_tools: str = ""
 
-    # Skill store — metadata in MySQL, original files in MinIO.
-    mysql_host: str = "127.0.0.1"
-    mysql_port: int = 3306
-    mysql_user: str = "root"
-    mysql_password: str = "root123456"
-    mysql_database: str = "data-agent"
+    # Skill store — metadata in PostgreSQL, original files in MinIO.
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = 5432
+    postgres_user: str = "postgres"
+    postgres_password: str = "postgres"
+    postgres_database: str = "data-agent"
 
     minio_endpoint: str = "127.0.0.1:9000"
     minio_access_key: str = "ragadmin"
@@ -96,12 +96,12 @@ class Settings(BaseSettings):
     recursion_limit: int = 150
     run_sql_max_limit: int = 200
 
-    # Persistence — conversation checkpoints live in MySQL (the instance above).
+    # Persistence — conversation checkpoints live in PostgreSQL (the instance above).
     # Set CHECKPOINT_BACKEND=memory to keep threads in-process instead.
-    checkpoint_backend: str = "mysql"
+    checkpoint_backend: str = "postgres"
 
     # Run supervision — events stream through Redis so any worker can serve a
-    # reconnecting client, and the durable status is recorded in MySQL.
+    # reconnecting client, and the durable status is recorded in PostgreSQL.
     # RUN_BACKEND: "auto" uses Redis when reachable, else falls back to an
     # in-process manager (single worker only).
     run_backend: str = "auto"  # auto | redis | memory

@@ -14,7 +14,7 @@ outside the process:
   ensures only one worker actually executes a given run.
 * **Cancellation** — a flag (``run:cancel:<thread>``) lets any worker request a
   stop; the owning worker notices it between events.
-* **Durability** — the :class:`~data_agent.platform.db.AgentRun` MySQL table keeps
+* **Durability** — the :class:`~data_agent.platform.db.AgentRun` PostgreSQL table keeps
   the terminal status queryable even after the Redis keys expire.
 
 The reader-facing contract is identical to the in-process :class:`RunManager`,
@@ -59,7 +59,7 @@ def _cancel_key(thread_id: str) -> str:
 
 
 class RedisRunManager(RunManagerBase):
-    """Supervises runs with Redis Streams + a MySQL status row."""
+    """Supervises runs with Redis Streams + a PostgreSQL status row."""
 
     def __init__(
         self, settings: Settings, graph: Any, *, redis_client: Any | None = None

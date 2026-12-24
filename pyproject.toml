@@ -9,8 +9,8 @@ description = "Plan-execute data agent (LangGraph + LangChain + FastAPI + Skills
 requires-python = ">=3.11"
 dependencies = [
     "langgraph>=1.0,<2",
-    # Conversation checkpoints persist in MySQL (async saver via aiomysql).
-    "langgraph-checkpoint-mysql[aiomysql]>=3.0,<4",
+    # Conversation checkpoints persist in PostgreSQL (async saver via psycopg).
+    "langgraph-checkpoint-postgres>=3.0,<4",
     "langchain>=1.0,<2",
     "langchain-core>=1.0,<2",
     "langchain-openai>=1.0,<2",
@@ -26,11 +26,11 @@ dependencies = [
     "sse-starlette>=2.1",
     "aiosqlite>=0.20",
     "httpx>=0.27",
-    # Skill store: metadata in MySQL, original files in MinIO (S3).
+    # Skill store: metadata in PostgreSQL, original files in MinIO (S3).
     "sqlalchemy>=2.0,<3",
-    # PyMySQL 1.2 removed converters.escape_bytes_prefixed (now a sentinel
-    # string) which aiomysql 0.3.x still imports; keep to the 1.1.x line.
-    "pymysql>=1.1.1,<1.2",
+    # One psycopg 3 driver serves both the synchronous SQLAlchemy engine
+    # (postgresql+psycopg) and the async LangGraph saver; no psycopg2 needed.
+    "psycopg[binary,pool]>=3.1",
     # Auth: OAuth2 password flow + JWT.
     "pyjwt>=2.8,<3",
     # <4.1 keeps a prebuilt x86_64-macOS wheel (newer need a Rust toolchain).

@@ -73,7 +73,7 @@ async def register(body: RegisterRequest) -> UserOut:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="用户名已被占用"
         ) from exc
-    except Exception as exc:  # noqa: BLE001 - MySQL unavailable
+    except Exception as exc:  # noqa: BLE001 - PostgreSQL unavailable
         raise _auth_unavailable(exc) from exc
     return UserOut.model_validate(user)
 
@@ -83,7 +83,7 @@ async def login(form: OAuth2PasswordRequestForm = Depends()) -> TokenResponse:
     settings = get_settings()
     try:
         user = await run_in_threadpool(get_user_by_username, settings, form.username)
-    except Exception as exc:  # noqa: BLE001 - MySQL unavailable
+    except Exception as exc:  # noqa: BLE001 - PostgreSQL unavailable
         raise _auth_unavailable(exc) from exc
 
     if user is None or not verify_password(form.password, user.hashed_password):

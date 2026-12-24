@@ -67,7 +67,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
 
     try:
         user = await run_in_threadpool(get_user_by_id, settings, user_id)
-    except Exception as exc:  # noqa: BLE001 - MySQL unavailable
+    except Exception as exc:  # noqa: BLE001 - PostgreSQL unavailable
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="认证服务暂不可用",

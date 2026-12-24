@@ -39,7 +39,7 @@ Requires Python ≥ 3.11 (the project uses `uv` + Python 3.12).
 A ChatGPT-style chat frontend lives in `frontend/` (Vite + React + TypeScript +
 Ant Design). It streams the plan / steps / tool calls / tokens as the agent works.
 The top-level navigation has two main tabs: **聊天** (chat) and **技能** (upload &
-manage skills — file goes to MinIO, metadata to MySQL).
+manage skills — file goes to MinIO, metadata to PostgreSQL).
 
 **Development** (two terminals):
 
@@ -75,7 +75,7 @@ checkpointer), so you can reopen a thread with `GET /agent/threads/{id}`.
 | GET  | `/skills` | skill catalog (name + description) |
 | GET  | `/skills/{name}` | full manifest + body |
 | POST | `/skills/activate` | preview activation (context + tools) |
-| POST | `/skills/upload` | upload a skill (`.zip` folder or `.md`) → MinIO + MySQL |
+| POST | `/skills/upload` | upload a skill (`.zip` folder or `.md`) → MinIO + PostgreSQL |
 | GET  | `/skills/managed` | list stored skills (filter with `?enabled=`) |
 | GET  | `/skills/managed/{id}` | one stored skill's metadata |
 | PATCH | `/skills/managed/{id}` | enable/disable (`{"enabled": false}`) |
@@ -128,11 +128,12 @@ Shipped skills: `sql-analysis` (bundled doc), `pandas-profiling` (bundled
 ### Platform skill store (upload)
 
 Users can upload skills through the platform. The metadata is persisted in the
-shared **MySQL** instance and the original file in the shared **MinIO** instance
-(both reused from the existing stack).
+shared **PostgreSQL** instance and the original file in the shared **MinIO**
+instance (both reused from the existing stack). PostgreSQL is provided by
+`docker compose up -d` (with pgvector preinstalled).
 
 - **Bootstrap** (at startup, best-effort): creates database `data-agent` and table
-  `data_agent_skill` in MySQL, and bucket `data-agent` in MinIO.
+  `data_agent_skill` in PostgreSQL, and bucket `data-agent` in MinIO.
 - **Upload format**: a `.zip` containing one `SKILL.md` (at the root or inside a
   single folder) or a standalone `.md` manifest. `name`/`description` are taken
   from the caller or the manifest frontmatter; `name` must match `^[a-z0-9-]+$`.
@@ -166,11 +167,16 @@ curl -X DELETE localhost:8000/skills/managed/<id>
 
 Environment variables (see `.env.example`): `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
 `OPENAI_MODEL`, `LLM_STRUCTURED_METHOD`, `SQLITE_PATH`, `SKILLS_DIR`,
-`UPLOADS_DIR`, `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`,
-`MYSQL_DATABASE`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`,
-`MINIO_SECURE`, `MINIO_BUCKET`, `MAX_ITERATIONS`, `MAX_TOOL_CALLS_PER_STEP`,
-`CHECKPOINT_BACKEND` (`mysql` by default; `memory` keeps threads in-process),
-`CORS_ORIGINS` (comma-separated), `FRONTEND_DIST`.
+`UPLOADS_DIR`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`,
+`POSTGRES_PASSWORD`, `POSTGRES_DATABASE`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`,
+`MINIO_SECRET_KEY`, `MINIO_SECURE`, `MINIO_BUCKET`, `MAX_ITERATIONS`,
+`MAX_TOOL_CALLS_PER_STEP`, `CHECKPOINT_BACKEND` (`postgres` by default;
+`memory` keeps threads in-process), `CORS_ORIGINS` (comma-separated),
+`FRONTEND_DIST`.
+
+**Local services.** `docker compose up -d` starts Redis and PostgreSQL (with the
+pgvector extension) on their default ports; the app then creates the `data-agent`
+database and its tables on startup.
 
 **LLM backend.** By default the agent targets **DeepSeek** via its
 OpenAI-compatible API: set `OPENAI_BASE_URL=https://api.deepseek.com`,

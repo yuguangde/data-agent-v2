@@ -1,4 +1,4 @@
-"""Platform skill store: metadata in MySQL (SQLAlchemy ORM), files in MinIO."""
+"""Platform skill store: metadata in PostgreSQL (SQLAlchemy ORM), files in MinIO."""
 
 from .db import (
     Base,
